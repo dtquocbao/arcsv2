@@ -49,15 +49,20 @@ def _seed() -> int:
 
 
 def library_versions() -> dict[str, str]:
-    import sklearn
-    import skops
-    import xgboost
+    """Versions of the model libraries, for the report.
 
-    return {
-        "scikit-learn": sklearn.__version__,
-        "xgboost": xgboost.__version__,
-        "skops": skops.__version__,
-    }
+    A missing optional library (skops is only needed for random forests) is
+    reported as "not installed" instead of failing the whole evaluation.
+    """
+    import importlib
+
+    versions: dict[str, str] = {}
+    for label, module in (("scikit-learn", "sklearn"), ("xgboost", "xgboost"), ("skops", "skops")):
+        try:
+            versions[label] = importlib.import_module(module).__version__
+        except ImportError:
+            versions[label] = "not installed"
+    return versions
 
 
 def parse_context_value(raw: str | None, name: str) -> float:
