@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 
 from arcsv2.config import CallConfig
@@ -52,6 +54,29 @@ def parse_region(region: str) -> tuple[str | None, int | None, int | None]:
     return chrom, start, end
 
 
+_STAGE_KEYS = (
+    "load_bam",
+    "fit_libs",
+    "discover",
+    "build_graph",
+    "insertions",
+    "genotype",
+)
+
+
+def _write_stage_times(dest: Path, prog: Progress, cfg: CallConfig, chrom: str) -> None:
+    """Seconds per stage, next to ``arcsv_out.tab``. Written before VCF export."""
+    stages = {key: float(prog.timings.get(key, 0.0)) for key in _STAGE_KEYS}
+    payload = {key: round(stages[key], 6) for key in _STAGE_KEYS}
+    payload["total"] = round(sum(stages.values()), 6)
+    payload["threads"] = int(cfg.threads)
+    payload["chrom"] = chrom or ""
+    dest.with_name("stage_times.json").write_text(
+        json.dumps(payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def call_sam(
     sam_path: str,
     out_tab: str,
@@ -73,9 +98,11 @@ def call_sam(
         else:
             window = chrom
     prog.stage("start", f"{sam_path}" + (f" ({window})" if window else ""))
+    t_load = time.perf_counter()
     pairs, extras, splits, chrom_name, inferred_len, softclips = load_region(
         sam_path, chrom, cfg, start, end, reference, progress=prog
     )
+    prog.add_time("load_bam", time.perf_counter() - t_load)
     prog.stage(
         "loaded",
         f"{len(pairs)} pairs, {len(extras)} clip/split bps, {len(splits)} splits",
@@ -95,6 +122,7 @@ def call_sam(
     dest.parent.mkdir(parents=True, exist_ok=True)
     write_calls(rows, out_tab)
     dest.with_name("graph_log.txt").write_text("\n".join(logs) + ("\n" if logs else ""), encoding="utf-8")
+    _write_stage_times(dest, prog, cfg, chrom or chrom_name)
     # U1: VCF beside the tab (same calls; .tab stays the golden artifact).
     try:
         from arcsv2.vcf import (

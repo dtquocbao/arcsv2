@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import random
+import sys
+import time
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -135,10 +137,98 @@ def _drp_from_pair(pair: PairRecord, lib: LibraryModel, index: int) -> Drp | Non
     return None
 
 
+def _groups_first_seen(ids, vals):
+    """Insert arrays grouped by library, in the order each library is first seen."""
+    import numpy as np
+
+    if ids.size == 0:
+        return {}
+    _uniq, first = np.unique(ids, return_index=True)
+    groups = {}
+    for lib in ids[np.sort(first)]:
+        lib_i = int(lib)
+        groups[lib_i] = vals[ids == lib]
+    return groups
+
+
+def _inserts_as_list(values) -> list[int]:
+    return [int(x) for x in values.tolist()]
+
+
+def _fit_libs_columnar(pairs, cfg: CallConfig) -> list[LibraryModel]:
+    """Same inserts as the pair loop, gathered with numpy masks.
+
+    The mask keeps encounter order. The median is the same element as
+    ``sorted(inserts)[len // 2]``, and ``fit_library`` still receives a list
+    so ``random.sample`` sees a real sequence.
+    """
+    import numpy as np
+
+    n = len(pairs)
+    flags = pairs.flags[:n]
+    insert = pairs.insert[:n]
+    hanging = (flags & 4) != 0
+    opposite = ((flags & 1) != 0) != ((flags & 2) != 0)
+    keep = (
+        ~hanging
+        & (pairs.mapq1[:n] >= cfg.min_mapq)
+        & (pairs.mapq2[:n] >= cfg.min_mapq)
+        & opposite
+        & (insert >= 0)
+    )
+    by_lib = _groups_first_seen(pairs.lib_id[:n][keep], insert[keep])
+    if cfg.sample_insert_sizes:
+        cap = max(2, int(cfg.insert_sample_size))
+        for lib_id, inserts in list(by_lib.items()):
+            if inserts.size > cap:
+                by_lib[lib_id] = inserts[:cap]
+    for lib_id, inserts in list(by_lib.items()):
+        if inserts.size < 2:
+            continue
+        k = int(inserts.size // 2)
+        med = int(np.partition(inserts, k)[k])
+        filtered = inserts[(inserts >= 0) & (inserts <= 3 * med)]
+        by_lib[lib_id] = filtered if filtered.size else inserts
+    if not by_lib:
+        keep_fb = ~hanging & (insert > 0)
+        by_lib = _groups_first_seen(pairs.lib_id[:n][keep_fb], insert[keep_fb])
+    listed = {lib_id: _inserts_as_list(inserts) for lib_id, inserts in by_lib.items()}
+    return _libraries_from_inserts(listed, cfg)
+
+
+def _libraries_from_inserts(by_lib: dict[int, list[int]], cfg: CallConfig) -> list[LibraryModel]:
+    if cfg.pool_libraries:
+        inserts = pool_inserts(list(by_lib.values()))
+        return [
+            fit_library(
+                inserts,
+                name="pooled",
+                log_c=cfg.discordance_log_c,
+                robustness=cfg.robustness_parameter,
+            )
+        ]
+    libs = []
+    for lib_id, inserts in sorted(by_lib.items()):
+        libs.append(
+            fit_library(
+                inserts,
+                name=f"lib{lib_id}",
+                lib_id=lib_id,
+                log_c=cfg.discordance_log_c,
+                robustness=cfg.robustness_parameter,
+            )
+        )
+    return libs
+
+
 def _fit_libs(
     pairs: list[PairRecord] | Sequence,
     cfg: CallConfig,
 ) -> list[LibraryModel]:
+    from arcsv2.engine.pairs import Pairs
+
+    if isinstance(pairs, Pairs):
+        return _fit_libs_columnar(pairs, cfg)
     by_lib: dict[int, list[int]] = {}
     for pair in pairs:
         if pair.hanging:
@@ -164,21 +254,7 @@ def _fit_libs(
         for pair in pairs:
             if not pair.hanging and pair.insert > 0:
                 by_lib.setdefault(pair.lib_id, []).append(pair.insert)
-    if cfg.pool_libraries:
-        inserts = pool_inserts(list(by_lib.values()))
-        return [fit_library(inserts, name="pooled", log_c=cfg.discordance_log_c, robustness=cfg.robustness_parameter)]
-    libs = []
-    for lib_id, inserts in sorted(by_lib.items()):
-        libs.append(
-            fit_library(
-                inserts,
-                name=f"lib{lib_id}",
-                lib_id=lib_id,
-                log_c=cfg.discordance_log_c,
-                robustness=cfg.robustness_parameter,
-            )
-        )
-    return libs
+    return _libraries_from_inserts(by_lib, cfg)
 
 
 def discover_breakpoints(
@@ -1742,6 +1818,294 @@ def _insertion_test_window(
     return ref_blocks, test_blocks, new_local, ref_path, test_path, local_reads
 
 
+def _record_stage(progress: Progress | None, name: str, started: float) -> None:
+    if progress is None:
+        return
+    progress.add_time(name, time.perf_counter() - started)
+
+
+def _insertion_pos(blocks: list[Block], after: int | None, n_ref: int, bp: Breakpoint) -> int:
+    if after is not None and after < n_ref and after < len(blocks):
+        return int(blocks[after].end)
+    if bp.clip_pos is not None:
+        return int(bp.clip_pos)
+    return int(bp.start)
+
+
+def _log_slow_insertion(
+    progress: Progress | None,
+    pos: int,
+    n_reads: int,
+    sizes: list[int],
+    elapsed: float,
+) -> None:
+    if elapsed <= 10.0:
+        return
+    sizes_txt = ",".join(str(int(size)) for size in sizes)
+    message = (
+        f"insertions slow site pos={pos} reads={n_reads} sizes={sizes_txt} {elapsed:.1f}s"
+    )
+    if progress is not None:
+        progress.log(message)
+    else:
+        sys.stderr.write(message + "\n")
+        sys.stderr.flush()
+
+
+def _score_one_insertion(
+    graph: Graph,
+    bp: Breakpoint,
+    n_ref: int,
+    width: int,
+    sizes: list[int],
+    libs: list[LibraryModel],
+    pi: float,
+    sorted_edges,
+    by_block,
+) -> tuple[int | None, int, int, int]:
+    """Score one site against the current graph. Does not append a block.
+
+    Returns ``(after, chosen, n_reads, pos)``. ``chosen`` is 0 when the site
+    is not placed. ``after`` is None when the breakpoint has no boundary.
+    """
+    after = _boundary_index(graph.blocks[:n_ref], bp)
+    pos = _insertion_pos(graph.blocks, after, n_ref, bp)
+    if after is None:
+        return None, 0, 0, pos
+    first, last = _blocks_near(graph.blocks, after, width)
+    if last <= first:
+        return after, 0, 0, pos
+    reads = _reads_touching_sorted(graph, first, last - 1, sorted_edges, by_block=by_block)
+    n_reads = len(reads)
+    if not reads:
+        return after, 0, n_reads, pos
+    ref_blocks, test_blocks, _new_local, ref_path, test_path, local_reads = (
+        _insertion_test_window(graph, first, last, after, reads)
+    )
+    # Ref path must not see the novel insertion block (hanging-read branch).
+    ref_scored = score_path(ref_path, Graph(ref_blocks), libs, local_reads)
+    ref_ll = log_haploid(ref_scored, pi)
+    best_ll = ref_ll
+    best_size = 0
+    best_hom = True
+    # Cache (size -> hom, het); second pass is a lookup with the same == tie rule.
+    score_cache: dict[int, tuple[float, float]] = {}
+    temp = Graph(test_blocks)
+    ins_block = test_blocks[-1]
+    for size in sizes:
+        ins_block.insertion_len = size
+        test_scored = score_path(test_path, temp, libs, local_reads)
+        hom = log_haploid(test_scored, pi)
+        het = log_diploid(ref_scored, test_scored, pi, 0.5)
+        score_cache[size] = (hom, het)
+        if hom >= best_ll and hom >= het:
+            best_ll = hom
+            best_size = size
+            best_hom = True
+        elif het > best_ll and het > hom:
+            best_ll = het
+            best_size = size
+            best_hom = False
+    if best_size <= 0 or best_ll <= ref_ll:
+        return after, 0, n_reads, pos
+    # Prefer the smallest size that matches the winning zygosity, as upstream does.
+    winner = best_ll
+    chosen = best_size
+    for size in sizes:
+        hom, het = score_cache[size]
+        score = hom if best_hom else het
+        if score == winner:
+            chosen = size
+            break
+    return after, chosen, n_reads, pos
+
+
+def _apply_novel_insertion(
+    graph: Graph,
+    after: int,
+    chosen: int,
+    sizes: list[int],
+    libs: list[LibraryModel],
+    cfg: CallConfig,
+) -> None:
+    new = len(graph.blocks)
+    graph.blocks.append(
+        Block(
+            0,
+            0,
+            is_insertion=True,
+            insertion_len=chosen,
+            length_is_lower_bound=(
+                insertion_length_is_bound(chosen, sizes, libs[0].q_high)
+                or not _pair_spans_boundary(graph, after)
+            ),
+        )
+    )
+    graph.add_edge(out_node(after), in_node(new), support=cfg.min_edge_support, reference=True)
+    graph.add_edge(out_node(new), in_node(after + 1), support=cfg.min_edge_support, reference=True)
+
+
+# Insertion workers score the pre-loop graph. Appending a novel insertion does
+# not move reference boundaries, and the new edges carry no reads, so a later
+# site's score does not depend on an earlier placement. Winners are applied
+# in candidate order so block and edge order match the sequential loop.
+_INS_GRAPH: Graph | None = None
+_INS_CANDIDATES: list[Breakpoint] | None = None
+_INS_N_REF: int = 0
+_INS_WIDTH: int = 0
+_INS_SIZES: list[int] | None = None
+_INS_LIBS: list[LibraryModel] | None = None
+_INS_PI: float = 0.0
+_INS_SORTED: list | None = None
+_INS_BY_BLOCK: dict | None = None
+
+
+def _bind_ins_context(
+    graph: Graph,
+    candidates: list[Breakpoint],
+    n_ref: int,
+    width: int,
+    sizes: list[int],
+    libs: list[LibraryModel],
+    pi: float,
+    sorted_edges,
+    by_block,
+) -> None:
+    global _INS_GRAPH, _INS_CANDIDATES, _INS_N_REF, _INS_WIDTH, _INS_SIZES
+    global _INS_LIBS, _INS_PI, _INS_SORTED, _INS_BY_BLOCK
+    _INS_GRAPH = graph
+    _INS_CANDIDATES = candidates
+    _INS_N_REF = n_ref
+    _INS_WIDTH = width
+    _INS_SIZES = sizes
+    _INS_LIBS = libs
+    _INS_PI = pi
+    _INS_SORTED = sorted_edges
+    _INS_BY_BLOCK = by_block
+
+
+def _clear_ins_context() -> None:
+    global _INS_GRAPH, _INS_CANDIDATES, _INS_N_REF, _INS_WIDTH, _INS_SIZES
+    global _INS_LIBS, _INS_PI, _INS_SORTED, _INS_BY_BLOCK
+    _INS_GRAPH = None
+    _INS_CANDIDATES = None
+    _INS_N_REF = 0
+    _INS_WIDTH = 0
+    _INS_SIZES = None
+    _INS_LIBS = None
+    _INS_PI = 0.0
+    _INS_SORTED = None
+    _INS_BY_BLOCK = None
+
+
+def _ins_worker_init(
+    graph: Graph,
+    candidates: list[Breakpoint],
+    n_ref: int,
+    width: int,
+    sizes: list[int],
+    libs: list[LibraryModel],
+    pi: float,
+) -> None:
+    sorted_edges = sorted(graph.edges.values(), key=lambda item: item.key())
+    _bind_ins_context(
+        graph,
+        candidates,
+        n_ref,
+        width,
+        sizes,
+        libs,
+        pi,
+        sorted_edges,
+        _edges_by_block(graph),
+    )
+
+
+def _score_insertion_index(index: int) -> tuple:
+    assert (
+        _INS_GRAPH is not None
+        and _INS_CANDIDATES is not None
+        and _INS_SIZES is not None
+        and _INS_LIBS is not None
+    )
+    started = time.perf_counter()
+    after, chosen, n_reads, pos = _score_one_insertion(
+        _INS_GRAPH,
+        _INS_CANDIDATES[index],
+        _INS_N_REF,
+        _INS_WIDTH,
+        _INS_SIZES,
+        _INS_LIBS,
+        _INS_PI,
+        _INS_SORTED,
+        _INS_BY_BLOCK,
+    )
+    return index, after, chosen, n_reads, pos, time.perf_counter() - started
+
+
+def _score_insertions_parallel(
+    graph: Graph,
+    candidates: list[Breakpoint],
+    n_ref: int,
+    width: int,
+    sizes: list[int],
+    libs: list[LibraryModel],
+    pi: float,
+    sorted_edges,
+    by_block,
+    workers: int,
+    progress: Progress | None,
+) -> list[tuple]:
+    """Score every candidate against the pre-loop graph. Result order is candidate order."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    start_methods = mp.get_all_start_methods()
+    use_fork = "fork" in start_methods
+    ctx = mp.get_context("fork" if use_fork else "spawn")
+    _bind_ins_context(
+        graph, candidates, n_ref, width, sizes, libs, pi, sorted_edges, by_block
+    )
+    initargs = () if use_fork else (graph, candidates, n_ref, width, sizes, libs, pi)
+    initializer = None if use_fork else _ins_worker_init
+    report_every = max(1, len(candidates) // 20)
+    in_flight_cap = max(workers * 2, workers + 1)
+    scored: list[tuple | None] = [None] * len(candidates)
+    try:
+        with ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=ctx,
+            initializer=initializer,
+            initargs=initargs,
+        ) as pool:
+            future_to_i: dict = {}
+            next_i = 0
+            done = 0
+            kept = 0
+            while next_i < len(candidates) or future_to_i:
+                while next_i < len(candidates) and len(future_to_i) < in_flight_cap:
+                    future_to_i[pool.submit(_score_insertion_index, next_i)] = next_i
+                    next_i += 1
+                for fut in as_completed(future_to_i):
+                    future_to_i.pop(fut)
+                    index, after, chosen, n_reads, pos, elapsed = fut.result()
+                    scored[index] = (after, chosen, n_reads, pos, elapsed)
+                    done += 1
+                    if chosen > 0:
+                        kept += 1
+                    if progress is not None and (
+                        done % report_every == 0 or done == len(candidates)
+                    ):
+                        progress.stage(
+                            "insertions",
+                            f"{done}/{len(candidates)} sites ({kept} kept)",
+                        )
+                    break
+    finally:
+        _clear_ins_context()
+    return list(scored)  # type: ignore[return-value]
+
+
 def place_novel_insertions(
     graph: Graph,
     breakpoints: list[Breakpoint],
@@ -1775,77 +2139,44 @@ def place_novel_insertions(
             f"{len(candidates)} candidate sites, {len(sizes)} sizes, {len(graph.edges)} edges",
         )
     # Sort edges once; _reads_touching used to re-sort per site.
+    # The index is a snapshot: novel-insertion edges added below have no reads.
     sorted_edges = sorted(graph.edges.values(), key=lambda item: item.key())
     by_block = _edges_by_block(graph)
-    report_every = max(1, len(candidates) // 20) if candidates else 1
-    for i, bp in enumerate(candidates):
-        if progress is not None and i > 0 and i % report_every == 0:
-            progress.stage("insertions", f"{i}/{len(candidates)} sites ({len(added)} kept)")
-        after = _boundary_index(graph.blocks[:n_ref], bp)
-        if after is None:
-            continue
-        first, last = _blocks_near(graph.blocks, after, width)
-        if last <= first:
-            continue
-        reads = _reads_touching_sorted(
-            graph, first, last - 1, sorted_edges, by_block=by_block
-        )
-        if not reads:
-            continue
-        ref_blocks, test_blocks, _new_local, ref_path, test_path, local_reads = (
-            _insertion_test_window(graph, first, last, after, reads)
-        )
-        # Ref path must not see the novel insertion block (hanging-read branch).
-        ref_scored = score_path(ref_path, Graph(ref_blocks), libs, local_reads)
-        ref_ll = log_haploid(ref_scored, pi)
-        best_ll = ref_ll
-        best_size = 0
-        best_hom = True
-        # Cache (size -> hom, het); second pass is a lookup with the same == tie rule.
-        score_cache: dict[int, tuple[float, float]] = {}
-        temp = Graph(test_blocks)
-        ins_block = test_blocks[-1]
-        for size in sizes:
-            ins_block.insertion_len = size
-            test_scored = score_path(test_path, temp, libs, local_reads)
-            hom = log_haploid(test_scored, pi)
-            het = log_diploid(ref_scored, test_scored, pi, 0.5)
-            score_cache[size] = (hom, het)
-            if hom >= best_ll and hom >= het:
-                best_ll = hom
-                best_size = size
-                best_hom = True
-            elif het > best_ll and het > hom:
-                best_ll = het
-                best_size = size
-                best_hom = False
-        if best_size <= 0 or best_ll <= ref_ll:
-            continue
-        # Prefer the smallest size that matches the winning zygosity, as upstream does.
-        winner = best_ll
-        chosen = best_size
-        for size in sizes:
-            hom, het = score_cache[size]
-            score = hom if best_hom else het
-            if score == winner:
-                chosen = size
-                break
-        new = len(graph.blocks)
-        graph.blocks.append(
-            Block(
-                0,
-                0,
-                is_insertion=True,
-                insertion_len=chosen,
-                length_is_lower_bound=(
-                    insertion_length_is_bound(chosen, sizes, libs[0].q_high)
-                    or not _pair_spans_boundary(graph, after)
-                ),
+    workers = cfg.threads if cfg.threads > 1 and len(candidates) > 1 else 1
+    if workers == 1:
+        report_every = max(1, len(candidates) // 20) if candidates else 1
+        for i, bp in enumerate(candidates):
+            if progress is not None and i > 0 and i % report_every == 0:
+                progress.stage("insertions", f"{i}/{len(candidates)} sites ({len(added)} kept)")
+            started = time.perf_counter()
+            after, chosen, n_reads, pos = _score_one_insertion(
+                graph, bp, n_ref, width, sizes, libs, pi, sorted_edges, by_block
             )
+            _log_slow_insertion(progress, pos, n_reads, sizes, time.perf_counter() - started)
+            if after is None or chosen <= 0:
+                continue
+            _apply_novel_insertion(graph, after, chosen, sizes, libs, cfg)
+            added.append((after, chosen))
+    else:
+        scored = _score_insertions_parallel(
+            graph,
+            candidates,
+            n_ref,
+            width,
+            sizes,
+            libs,
+            pi,
+            sorted_edges,
+            by_block,
+            workers,
+            progress,
         )
-        graph.add_edge(out_node(after), in_node(new), support=cfg.min_edge_support, reference=True)
-        graph.add_edge(out_node(new), in_node(after + 1), support=cfg.min_edge_support, reference=True)
-        added.append((after, chosen))
+        for after, chosen, n_reads, pos, elapsed in scored:
+            _log_slow_insertion(progress, pos, n_reads, sizes, elapsed)
+            if after is None or chosen <= 0:
+                continue
+            _apply_novel_insertion(graph, after, chosen, sizes, libs, cfg)
+            added.append((after, chosen))
     if progress is not None:
         progress.stage("insertions done", f"{len(added)} insertions placed")
     return added
@@ -1890,12 +2221,15 @@ def call_evidence(
     """Call SVs from pair records already extracted from one region."""
     cfg = cfg or CallConfig()
     rng = random.Random(cfg.seed)
+    t_fit = time.perf_counter()
     if progress is not None:
         progress.stage("fit_libs", f"{len(pairs):,} pairs")
     libs = libs or _fit_libs(pairs, cfg)
     lib = libs[0]
     # One π for the sample: median across libraries (orig:compute_pi_robust).
     pi = pi_robust([item.pmf for item in libs], cfg.robustness_parameter)
+    _record_stage(progress, "fit_libs", t_fit)
+    t_disc = time.perf_counter()
     if breakpoints is None:
         breakpoints, logs = discover_breakpoints(
             pairs, lib, chrom_len, cfg, rng, extra=extra_breakpoints, progress=progress
@@ -1904,6 +2238,7 @@ def call_evidence(
         logs = []
     intervals = [(bp.start, bp.end) for bp in breakpoints]
     blocks = create_blocks(intervals, chrom_len, gaps)
+    _record_stage(progress, "discover", t_disc)
     if progress is not None:
         progress.stage(
             "blocks",
@@ -1911,7 +2246,11 @@ def call_evidence(
             f"(chrom_len={chrom_len:,})",
         )
     if len(blocks) < 2:
+        for name in ("build_graph", "insertions", "genotype"):
+            if progress is not None:
+                progress.timings.setdefault(name, 0.0)
         return [], logs
+    t_graph = time.perf_counter()
     # R2: rust block prep + build_graph when engine=rust. Missing native is an
     # error — only --engine python uses the pure-Python graph builder.
     graph = None
@@ -1961,6 +2300,8 @@ def call_evidence(
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except Exception:
         pass
+    _record_stage(progress, "build_graph", t_graph)
+    t_ins = time.perf_counter()
     if progress is not None:
         progress.stage("insertions", "test novel insertion sites")
     inserted = place_novel_insertions(graph, breakpoints, libs, pi, cfg, progress=progress)
@@ -1971,6 +2312,8 @@ def call_evidence(
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except Exception:
         pass
+    _record_stage(progress, "insertions", t_ins)
+    t_geno = time.perf_counter()
     width = int(1.1 * lib.q_high) if lib.q_high else 1000
     loci = decompose(graph, cfg.min_edge_support)
     for after, _size in inserted:
@@ -2067,6 +2410,7 @@ def call_evidence(
     rows.sort(key=lambda r: (r.values["chrom"], int(r.values["minbp"]), r.values["rearrangement"]))
     if progress is not None:
         progress.stage("genotype done", f"{len(rows)} calls")
+    _record_stage(progress, "genotype", t_geno)
     return rows, logs
 
 

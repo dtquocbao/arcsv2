@@ -3,14 +3,11 @@
 //! Uses rust-htslib (system/bundled htslib) for CRAM + multithreaded BGZF.
 //! Mate pairing is always a single ordered pass over the BAM/htslib fetch
 //! stream (same encounter order as Python ``samio.load_region``).
-//! ``LoadConfig.threads`` only sets htslib BGZF decompression threads — it
-//! must not shard the chrom into rayon region fetches. Region-split loading
-//! drops unmapped mates that chrom fetch returns, so hanging-pair fields
-//! diverge (same n_pairs, different multiset / order).
+//! ``LoadConfig.threads`` sets htslib BGZF decompression threads. It must not
+//! shard the chrom into rayon region fetches: that drops unmapped mates and
+//! changes hanging pairs. Threads may parse a decoded batch in order
+//! (`record_to_compact` only); the mate map is still filled sequentially.
 
-use crate::cigar::{
-    aligned_length, cigar_has_softclip, query_len_from_cigar, softclip_counts,
-};
 use crate::hashutil::{lib_id, qhash};
 use indexmap::IndexMap;
 use rust_htslib::bam::{self, record::Cigar, Read};
@@ -30,18 +27,35 @@ pub const FLAG_REVERSE2: u8 = 1 << 1;
 pub const FLAG_HANGING: u8 = 1 << 2;
 pub const FLAG_DISTANT: u8 = 1 << 3;
 
+/// Parsed in batches. Pairing stays sequential so threads=1 and threads>1 match.
+const PARSE_CHUNK: usize = 8192;
+
+/// Empty `rname` plus this kind means the fetched chromosome (no per-read clone).
+const RNAME_FETCHED: u8 = 0;
+const RNAME_STAR: u8 = 1;
+const RNAME_OTHER: u8 = 2;
+
 #[derive(Clone, Debug)]
 pub struct CompactRead {
     pub qname: String,
     pub flag: u16,
+    /// `RNAME_FETCHED` / `RNAME_STAR` / `RNAME_OTHER`. See `rname_text`.
+    pub rname_kind: u8,
     pub rname: String,
     pub start: i64,
     pub mapq: u8,
+    /// CIGAR text only when the read is a take (soft clip or SA). Otherwise empty.
     pub cigar: String,
     pub qual: String,
     pub sa: String,
-    pub rg_key: String,
+    /// `None` is the default library `"lib1"`. `Some` is the LB or RG tag.
+    pub rg_key: Option<String>,
     pub nm: Option<i64>,
+    pub aligned: i64,
+    pub query_len: i64,
+    pub left_soft: i64,
+    pub right_soft: i64,
+    pub has_softclip: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -175,8 +189,23 @@ fn qual_string(rec: &bam::Record) -> String {
     s
 }
 
+fn rname_text<'a>(read: &'a CompactRead, fetched: &'a str) -> &'a str {
+    match read.rname_kind {
+        RNAME_STAR => "*",
+        RNAME_OTHER => read.rname.as_str(),
+        _ => fetched,
+    }
+}
+
+fn rg_text(read: &CompactRead) -> &str {
+    match read.rg_key.as_deref() {
+        Some(value) => value,
+        None => "lib1",
+    }
+}
+
 fn aligned_end(read: &CompactRead) -> i64 {
-    read.start + aligned_length(&read.cigar)
+    read.start + read.aligned
 }
 
 fn in_window(read: &CompactRead, start: Option<i64>, end: Option<i64>) -> bool {
@@ -207,7 +236,7 @@ fn on_target(
         return false;
     }
     if let Some(c) = chrom {
-        if read.rname != c {
+        if rname_text(read, c) != c {
             return false;
         }
     }
@@ -226,12 +255,9 @@ fn insert_length(a: &CompactRead, b: &CompactRead) -> Option<i64> {
     let pair = [a, b];
     let first = pair[which_first];
     let last = pair[which_last];
-    let _first_end = first.start + aligned_length(&first.cigar);
-    let last_end = last.start + aligned_length(&last.cigar);
+    let last_end = last.start + last.aligned;
     let mut ilen = last_end - first.start;
-    let (first_left, _) = softclip_counts(&first.cigar);
-    let (_, last_right) = softclip_counts(&last.cigar);
-    ilen += first_left + last_right;
+    ilen += first.left_soft + last.right_soft;
     Some(ilen)
 }
 
@@ -302,35 +328,33 @@ fn hanging_push(
     push_pair_fields(
         pairs,
         anchor.start,
-        anchor.start + aligned_length(&anchor.cigar),
+        anchor.start + anchor.aligned,
         if mate_unmapped { 0 } else { mate.start },
         if mate_unmapped {
             0
         } else {
-            mate.start + aligned_length(&mate.cigar)
+            mate.start + mate.aligned
         },
         anchor.flag & FLAG_REVERSE != 0,
         mate.flag & FLAG_REVERSE != 0,
         anchor.mapq,
         if mate_unmapped { 0 } else { mate.mapq },
         insert,
-        lib_id(&anchor.rg_key),
+        lib_id(rg_text(anchor)),
         true,
         qhash(&anchor.qname),
         distant,
-        query_len_from_cigar(&mate.cigar) as i32,
+        mate.query_len as i32,
     );
 }
 
-fn maybe_take(takes: &mut Vec<TakeRecord>, read: &CompactRead) {
-    let has_sa = !read.sa.is_empty();
-    let has_clip = cigar_has_softclip(&read.cigar);
-    if !has_sa && !has_clip {
+fn maybe_take(takes: &mut Vec<TakeRecord>, read: &CompactRead, fetched: &str) {
+    if read.sa.is_empty() && !read.has_softclip {
         return;
     }
     takes.push(TakeRecord {
         qname: read.qname.clone(),
-        rname: read.rname.clone(),
+        rname: rname_text(read, fetched).to_string(),
         start: read.start,
         mapq: read.mapq,
         cigar: read.cigar.clone(),
@@ -372,9 +396,13 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn fetched(&self) -> &str {
+        self.chrom.unwrap_or("")
+    }
+
     fn note_read(&mut self, read: &CompactRead) {
         if self.chrom_name.is_empty() {
-            self.chrom_name = read.rname.clone();
+            self.chrom_name = rname_text(read, self.fetched()).to_string();
         }
         self.chrom_end = self.chrom_end.max(aligned_end(read));
     }
@@ -389,31 +417,29 @@ impl<'a> Emitter<'a> {
                 self.n_insert_stat += 1;
             }
         }
-        if self.cfg.filter_both_mates_clipped
-            && cigar_has_softclip(&a.cigar)
-            && cigar_has_softclip(&b.cigar)
-        {
+        if self.cfg.filter_both_mates_clipped && a.has_softclip && b.has_softclip {
             return;
         }
+        let fetched = self.fetched();
         push_pair_fields(
             &mut self.pairs,
             a.start,
-            a.start + aligned_length(&a.cigar),
+            a.start + a.aligned,
             b.start,
-            b.start + aligned_length(&b.cigar),
+            b.start + b.aligned,
             a.flag & FLAG_REVERSE != 0,
             b.flag & FLAG_REVERSE != 0,
             a.mapq,
             b.mapq,
             ilen.unwrap_or(0) as i32,
-            lib_id(&a.rg_key),
+            lib_id(rg_text(&a)),
             false,
             qhash(&a.qname),
             false,
             0,
         );
-        maybe_take(&mut self.takes, &a);
-        maybe_take(&mut self.takes, &b);
+        maybe_take(&mut self.takes, &a, fetched);
+        maybe_take(&mut self.takes, &b, fetched);
     }
 
     fn emit_joined(&mut self, a: CompactRead, b: CompactRead) {
@@ -431,20 +457,24 @@ impl<'a> Emitter<'a> {
             let (anchor, mate) = if a_unmapped { (&b, &a) } else { (&a, &b) };
             if on_target(anchor, self.chrom, self.start, self.end) {
                 hanging_push(&mut self.pairs, anchor, mate, false);
-                maybe_take(&mut self.takes, anchor);
+                maybe_take(&mut self.takes, anchor, self.fetched());
             }
             return;
         }
-        let distant = a.rname != b.rname
+        // Compare resolved reference names. Fetched-chrom reads store an empty
+        // string, and an unmapped mate stores empty too; "*" vs the chrom is
+        // what makes that pair distant.
+        let fetched = self.fetched();
+        let distant = rname_text(&a, fetched) != rname_text(&b, fetched)
             || (a.start - b.start).abs() > self.cfg.max_pair_distance;
         if distant {
             if a_ok {
                 hanging_push(&mut self.pairs, &a, &b, true);
-                maybe_take(&mut self.takes, &a);
+                maybe_take(&mut self.takes, &a, fetched);
             }
             if b_ok {
                 hanging_push(&mut self.pairs, &b, &a, true);
-                maybe_take(&mut self.takes, &b);
+                maybe_take(&mut self.takes, &b, fetched);
             }
             return;
         }
@@ -453,18 +483,21 @@ impl<'a> Emitter<'a> {
 
     fn finish_pending(&mut self, pending: IndexMap<String, CompactRead>) {
         // IndexMap preserves insertion order like Python 3.7+ dict.
-        for (_, read) in pending {
+        // The qname lives in the map key while the mate is pending.
+        let fetched = self.fetched();
+        for (qn, mut read) in pending {
+            read.qname = qn;
             if !on_target(&read, self.chrom, self.start, self.end) {
                 continue;
             }
-            maybe_take(&mut self.takes, &read);
+            maybe_take(&mut self.takes, &read, fetched);
             if read.flag & FLAG_MATE_UNMAPPED == 0 {
                 continue;
             }
             push_pair_fields(
                 &mut self.pairs,
                 read.start,
-                read.start + aligned_length(&read.cigar),
+                read.start + read.aligned,
                 0,
                 0,
                 read.flag & FLAG_REVERSE != 0,
@@ -472,7 +505,7 @@ impl<'a> Emitter<'a> {
                 read.mapq,
                 0,
                 0,
-                lib_id(&read.rg_key),
+                lib_id(rg_text(&read)),
                 true,
                 qhash(&read.qname),
                 false,
@@ -482,9 +515,89 @@ impl<'a> Emitter<'a> {
     }
 }
 
+/// Aligned length, query length, and soft clips from the htslib CIGAR.
+///
+/// Same numbers as `aligned_length` / `query_len_from_cigar` / `softclip_counts`
+/// on `cigar_string`. The text is built only when a caller asks for it.
+fn cigar_stats(rec: &bam::Record) -> (i64, i64, i64, i64, bool) {
+    let cig = rec.cigar();
+    let mut aligned = 0i64;
+    let mut query_len = 0i64;
+    let mut has_softclip = false;
+    let mut i_left = 0usize;
+    let mut left = 0i64;
+    let mut passed_left = false;
+    let mut idx = 0usize;
+    let mut last_non_h: isize = -1;
+    let mut right_n = 0i64;
+    for c in cig.iter() {
+        let is_h = matches!(c, Cigar::HardClip(_));
+        match c {
+            Cigar::Match(n) | Cigar::Equal(n) | Cigar::Diff(n) => {
+                aligned += *n as i64;
+                query_len += *n as i64;
+            }
+            Cigar::Del(n) | Cigar::RefSkip(n) => aligned += *n as i64,
+            Cigar::Ins(n) => query_len += *n as i64,
+            Cigar::SoftClip(n) => {
+                query_len += *n as i64;
+                has_softclip = true;
+            }
+            Cigar::HardClip(_) | Cigar::Pad(_) => {}
+        }
+        if !passed_left {
+            if is_h {
+                i_left += 1;
+            } else {
+                if let Cigar::SoftClip(n) = c {
+                    left = *n as i64;
+                }
+                passed_left = true;
+            }
+        }
+        if !is_h {
+            last_non_h = idx as isize;
+            right_n = if let Cigar::SoftClip(n) = c {
+                *n as i64
+            } else {
+                0
+            };
+        }
+        idx += 1;
+    }
+    let right = if last_non_h >= 0 && (last_non_h as usize) != i_left {
+        right_n
+    } else {
+        0
+    };
+    (aligned, query_len, left, right, has_softclip)
+}
+
+fn rname_of(unmapped: bool, tid: i32, names: &[String], fetched: &str) -> (u8, String) {
+    if unmapped || tid < 0 || tid as usize >= names.len() {
+        return (RNAME_STAR, String::new());
+    }
+    let name = &names[tid as usize];
+    if name == fetched {
+        (RNAME_FETCHED, String::new())
+    } else {
+        (RNAME_OTHER, name.clone())
+    }
+}
+
+fn target_names(header: &bam::HeaderView) -> Vec<String> {
+    let n = header.target_count() as usize;
+    let mut names = Vec::with_capacity(n);
+    for tid in 0..n {
+        names.push(String::from_utf8_lossy(header.tid2name(tid as u32)).into_owned());
+    }
+    names
+}
+
 fn record_to_compact(
     rec: &bam::Record,
-    header: &bam::HeaderView,
+    names: &[String],
+    fetched: &str,
     max_nm: Option<i64>,
 ) -> Option<CompactRead> {
     let flag = rec.flags();
@@ -501,31 +614,30 @@ fn record_to_compact(
     }
     let unmapped = flag & FLAG_UNMAPPED != 0;
     let tid = rec.tid();
-    let rname = if unmapped || tid < 0 {
-        "*".to_string()
-    } else {
-        String::from_utf8_lossy(header.tid2name(tid as u32)).into_owned()
-    };
+    let (rname_kind, rname) = rname_of(unmapped, tid, names, fetched);
     let start = if unmapped || rec.pos() < 0 {
         0
     } else {
         rec.pos()
     };
-    let cigar = cigar_string(rec);
-    let want_qual = cigar_has_softclip(&cigar);
-    let qual = if want_qual {
+    let (aligned, query_len, left_soft, right_soft, has_softclip) = cigar_stats(rec);
+    let sa = tag_str(rec, b"SA").unwrap_or_default();
+    let cigar = if has_softclip || !sa.is_empty() {
+        cigar_string(rec)
+    } else {
+        String::new()
+    };
+    let qual = if has_softclip {
         qual_string(rec)
     } else {
         String::new()
     };
-    let sa = tag_str(rec, b"SA").unwrap_or_default();
-    let rg_key = tag_str(rec, b"LB")
-        .or_else(|| tag_str(rec, b"RG"))
-        .unwrap_or_else(|| "lib1".to_string());
+    let rg_key = tag_str(rec, b"LB").or_else(|| tag_str(rec, b"RG"));
     let qname = String::from_utf8_lossy(rec.qname()).into_owned();
     Some(CompactRead {
         qname,
         flag,
+        rname_kind,
         rname,
         start,
         mapq: rec.mapq(),
@@ -534,7 +646,59 @@ fn record_to_compact(
         sa,
         rg_key,
         nm,
+        aligned,
+        query_len,
+        left_soft,
+        right_soft,
+        has_softclip,
     })
+}
+
+fn merge_compact(
+    emitter: &mut Emitter<'_>,
+    pending: &mut IndexMap<String, CompactRead>,
+    mut compact: CompactRead,
+    n_aln: &mut u64,
+) {
+    emitter.note_read(&compact);
+    *n_aln += 1;
+    if let Some((key, mut earlier)) = pending.shift_remove_entry(compact.qname.as_str()) {
+        earlier.qname = key;
+        emitter.emit_joined(earlier, compact);
+    } else {
+        let qn = std::mem::take(&mut compact.qname);
+        pending.insert(qn, compact);
+    }
+}
+
+fn ingest_batch(
+    batch: &mut Vec<bam::Record>,
+    emitter: &mut Emitter<'_>,
+    pending: &mut IndexMap<String, CompactRead>,
+    names: &[String],
+    fetched: &str,
+    max_nm: Option<i64>,
+    threads: usize,
+    n_aln: &mut u64,
+) {
+    let parsed: Vec<Option<CompactRead>> = if threads > 1 && batch.len() > 1 {
+        use rayon::prelude::*;
+        batch
+            .par_iter()
+            .map(|rec| record_to_compact(rec, names, fetched, max_nm))
+            .collect()
+    } else {
+        batch
+            .iter()
+            .map(|rec| record_to_compact(rec, names, fetched, max_nm))
+            .collect()
+    };
+    batch.clear();
+    for item in parsed {
+        if let Some(compact) = item {
+            merge_compact(emitter, pending, compact, n_aln);
+        }
+    }
 }
 
 fn open_reader(
@@ -559,7 +723,8 @@ fn open_reader(
 /// Load a BAM/CRAM region into columnar pairs.
 ///
 /// Single ordered htslib fetch + mate-pair pass (Python stream order).
-/// ``cfg.threads`` is BGZF decompression only (like pysam ``threads=``).
+/// ``cfg.threads`` sets BGZF decompression and, above 1, parallel record
+/// parsing inside each batch. The mate map is still filled in fetch order.
 /// Region-sharding was removed: it cannot keep unmapped mates in BAM order.
 ///
 /// M4: stream records into the mate map — do not buffer the whole chromosome
@@ -580,7 +745,7 @@ pub fn load_bam_region(
     };
     let bam_threads = cfg.threads.max(1);
     let mut reader = open_reader(path, reference, bam_threads)?;
-    let header = reader.header().clone();
+    let names = target_names(reader.header());
     if let Some(c) = chrom {
         let s = start.unwrap_or(0);
         if let Some(e) = end {
@@ -593,22 +758,37 @@ pub fn load_bam_region(
         return Err("rust loader requires an explicit chromosome".into());
     }
 
+    let fetched = chrom.unwrap_or("");
     let mut emitter = Emitter::new(cfg, chrom, start, end);
     let mut pending: IndexMap<String, CompactRead> = IndexMap::new();
     let mut n_aln = 0u64;
+    let mut batch: Vec<bam::Record> = Vec::with_capacity(PARSE_CHUNK);
     for result in reader.records() {
-        let rec = result.map_err(|e| e.to_string())?;
-        let Some(compact) = record_to_compact(&rec, &header, max_nm) else {
-            continue;
-        };
-        emitter.note_read(&compact);
-        n_aln += 1;
-        let qn = compact.qname.clone();
-        if let Some(earlier) = pending.shift_remove(&qn) {
-            emitter.emit_joined(earlier, compact);
-        } else {
-            pending.insert(qn, compact);
+        batch.push(result.map_err(|e| e.to_string())?);
+        if batch.len() == PARSE_CHUNK {
+            ingest_batch(
+                &mut batch,
+                &mut emitter,
+                &mut pending,
+                &names,
+                fetched,
+                max_nm,
+                bam_threads,
+                &mut n_aln,
+            );
         }
+    }
+    if !batch.is_empty() {
+        ingest_batch(
+            &mut batch,
+            &mut emitter,
+            &mut pending,
+            &names,
+            fetched,
+            max_nm,
+            bam_threads,
+            &mut n_aln,
+        );
     }
     emitter.finish_pending(pending);
     let mut result = LoadResult {
@@ -623,4 +803,43 @@ pub fn load_bam_region(
         result.chrom_name = chrom.unwrap_or("").to_string();
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rg_text, rname_text, CompactRead, RNAME_FETCHED, RNAME_OTHER, RNAME_STAR};
+
+    fn bare(kind: u8, rname: &str, rg: Option<&str>) -> CompactRead {
+        CompactRead {
+            qname: String::new(),
+            flag: 0,
+            rname_kind: kind,
+            rname: rname.to_string(),
+            start: 0,
+            mapq: 0,
+            cigar: String::new(),
+            qual: String::new(),
+            sa: String::new(),
+            rg_key: rg.map(str::to_string),
+            nm: None,
+            aligned: 0,
+            query_len: 0,
+            left_soft: 0,
+            right_soft: 0,
+            has_softclip: false,
+        }
+    }
+
+    #[test]
+    fn fetched_chrom_and_star_do_not_share_an_empty_name() {
+        let fetched = bare(RNAME_FETCHED, "", None);
+        let star = bare(RNAME_STAR, "", None);
+        let other = bare(RNAME_OTHER, "chr2", Some("lane"));
+        assert_eq!(rname_text(&fetched, "chr1"), "chr1");
+        assert_eq!(rname_text(&star, "chr1"), "*");
+        assert_ne!(rname_text(&fetched, "chr1"), rname_text(&star, "chr1"));
+        assert_eq!(rname_text(&other, "chr1"), "chr2");
+        assert_eq!(rg_text(&fetched), "lib1");
+        assert_eq!(rg_text(&other), "lane");
+    }
 }

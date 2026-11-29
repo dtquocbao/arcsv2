@@ -40,6 +40,21 @@ def _median(values: list[float]) -> float:
     return _percentile(values, 50)
 
 
+def _insert_histogram(truncated: list[int], xmin: int, width: int) -> list[int]:
+    """Counts on ``xmin .. xmin + width``. Same integers as a Python loop."""
+    try:
+        import numpy as np
+
+        arr = np.asarray(truncated, dtype=np.int64)
+        counts = np.bincount(arr - int(xmin), minlength=int(width))
+        return [int(count) for count in counts]
+    except Exception:
+        hist = [0] * width
+        for value in truncated:
+            hist[value - xmin] += 1
+        return hist
+
+
 def pmf_kernel_smooth(
     inserts: list[int],
     xmin: int = 0,
@@ -65,9 +80,7 @@ def pmf_kernel_smooth(
     n = len(truncated)
     bw = max(1.0, 0.785 * iqr / (n ** 0.2))
     width = xmax - xmin + 1
-    hist = [0] * width
-    for x in truncated:
-        hist[x - xmin] += 1
+    hist = _insert_histogram(truncated, xmin, width)
     # Kernel half-width. 8 bw covers > 1 - 1e-15 of a standard normal.
     radius = max(1, int(math.ceil(8.0 * bw)))
     inv = 1.0 / (bw * math.sqrt(2.0 * math.pi) * n)

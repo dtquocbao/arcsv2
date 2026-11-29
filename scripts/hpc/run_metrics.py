@@ -6,6 +6,12 @@ Usage (login node; plain python3 3.6 is enough, no SIF):
     python3 scripts/hpc/run_metrics.py --out export/perf/ml2_baseline \\
         .snakemake/log/2026-11-24T*.snakemake.log .snakemake/log/2026-11-2[5-7]T*.snakemake.log
 
+    python3 scripts/hpc/run_metrics.py --stages export/perf/perf2 --out export/perf/perf2
+
+``--stages`` reads ``stage_times.json`` written beside each ``arcsv_out.tab``.
+It does not call sacct. Pass logs and ``--stages`` together to append the
+stage table to the sacct report.
+
 Writes ``jobs.tsv`` (one row per SLURM job) and ``report.md``:
 
 - run: genomes, wall time, total SU, SU per genome, failed and retried jobs
@@ -20,6 +26,7 @@ sacct's billing= field undercounts memory, so it is not used.
 """
 
 import argparse
+import json
 import os
 import re
 import statistics
@@ -322,26 +329,112 @@ def report(merged, title):
     return "\n".join(lines) + "\n"
 
 
+STAGE_KEYS = (
+    "load_bam",
+    "fit_libs",
+    "discover",
+    "build_graph",
+    "insertions",
+    "genotype",
+)
+
+
+def load_stage_times(root):
+    """Read ``stage_times.json`` files under ``root``.
+
+    Sample and chromosome come from ``.../SAMPLE/chrom/stage_times.json`` when
+    the JSON does not already name the chromosome.
+    """
+    rows = []
+    for dirpath, _dirnames, filenames in os.walk(root):
+        if "stage_times.json" not in filenames:
+            continue
+        path = os.path.join(dirpath, "stage_times.json")
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        chrom = data.get("chrom") or os.path.basename(dirpath)
+        parent = os.path.basename(os.path.dirname(dirpath))
+        root_name = os.path.basename(os.path.normpath(root))
+        sample = parent if parent and parent != root_name and parent != chrom else ""
+        row = {
+            "sample": sample,
+            "chrom": chrom,
+            "threads": data.get("threads", ""),
+            "path": path,
+        }
+        for key in STAGE_KEYS:
+            row[key] = float(data.get(key, 0.0))
+        row["total"] = float(data.get("total", sum(row[key] for key in STAGE_KEYS)))
+        rows.append(row)
+    rows.sort(key=lambda item: (item["sample"], str(item["chrom"])))
+    return rows
+
+
+def stage_section(rows):
+    """Markdown table of per-stage seconds, with a median row."""
+    headers = ["Sample", "Chrom", "Threads"] + list(STAGE_KEYS) + ["Total"]
+    lines = [
+        "## Stage times",
+        "",
+        "| " + " | ".join(headers) + " |",
+        "|" + "|".join(["--"] * len(headers)) + "|",
+    ]
+
+    def cell(value):
+        return "{:.1f}".format(value)
+
+    for row in rows:
+        fields = [row["sample"], str(row["chrom"]), str(row["threads"])]
+        fields.extend(cell(row[key]) for key in STAGE_KEYS)
+        fields.append(cell(row["total"]))
+        lines.append("| " + " | ".join(fields) + " |")
+    if rows:
+        fields = ["median", "", ""]
+        for key in list(STAGE_KEYS) + ["total"]:
+            fields.append(cell(statistics.median([row[key] for row in rows])))
+        lines.append("| " + " | ".join(fields) + " |")
+    lines.append("")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("logs", nargs="+", help="Snakemake log files")
+    parser.add_argument("logs", nargs="*", help="Snakemake log files")
     parser.add_argument("--out", required=True, help="output folder")
     parser.add_argument("--title", default="Label workflow metrics")
+    parser.add_argument(
+        "--stages",
+        default=None,
+        help="directory of stage_times.json files (per-stage seconds, no sacct)",
+    )
     args = parser.parse_args(argv)
+    if not args.logs and not args.stages:
+        sys.exit("pass Snakemake logs, --stages, or both")
 
-    jobs = []
-    for path in args.logs:
-        jobs.extend(parse_log(path))
-    if not jobs:
-        sys.exit("no SLURM job ids found in the logs")
-    ids = sorted({j["slurm_id"] for j in jobs})
-    sys.stderr.write("{} jobs from {} logs; querying sacct\n".format(len(ids), len(args.logs)))
-    acct = run_sacct(ids)
-    merged = build(jobs, acct)
     if not os.path.isdir(args.out):
         os.makedirs(args.out)
-    write_tsv(os.path.join(args.out, "jobs.tsv"), merged)
-    text = report(merged, args.title)
+    text = ""
+    if args.logs:
+        jobs = []
+        for path in args.logs:
+            jobs.extend(parse_log(path))
+        if not jobs:
+            sys.exit("no SLURM job ids found in the logs")
+        ids = sorted({j["slurm_id"] for j in jobs})
+        sys.stderr.write("{} jobs from {} logs; querying sacct\n".format(len(ids), len(args.logs)))
+        acct = run_sacct(ids)
+        merged = build(jobs, acct)
+        write_tsv(os.path.join(args.out, "jobs.tsv"), merged)
+        text = report(merged, args.title)
+    if args.stages:
+        rows = load_stage_times(args.stages)
+        if not rows:
+            sys.exit("no stage_times.json under " + args.stages)
+        section = stage_section(rows)
+        if text:
+            text = text + section
+        else:
+            text = "# {}\n\n{}".format(args.title, section)
     with open(os.path.join(args.out, "report.md"), "w", encoding="utf-8") as handle:
         handle.write(text)
     sys.stdout.write(text)

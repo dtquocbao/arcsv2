@@ -14,6 +14,10 @@ class Progress:
     label: str = "arcsv2"
     quiet: bool = False
     t0: float = field(default_factory=time.monotonic)
+    timings: dict[str, float] = field(default_factory=dict)
+
+    def add_time(self, name: str, seconds: float) -> None:
+        self.timings[name] = self.timings.get(name, 0.0) + float(seconds)
 
     def log(self, message: str) -> None:
         if self.quiet:
