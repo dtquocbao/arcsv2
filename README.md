@@ -135,7 +135,14 @@ retry is killed.
 with `git describe --always --dirty`, the commit, the SIF sha256, the
 Snakemake version, the config path, and the `sbatch` binary it used. After a
 run, `bash scripts/hpc/su_report.sh <snakemake log>` prints per-rule service
-units from `sacct`. "SU per genome" is `fetch_region` + `call` + `merge`.
+units from `sacct`. Charge is elapsed hours times
+`max(AllocCPUS, requested GB / 7.5)`, not sacct's `billing=` field. "SU per
+genome" is (`fetch_region` + `call` + `merge`) divided by the number of
+`sample=` names in the log. A log with none counts as one genome.
+`run_label.sh` stops if `$SCRATCH` has under 150 GB free. `label.smk` writes
+per-chromosome `coverage.tsv` (`samtools bedcov -Q 20`) before the region BAM
+is removed.
+
 The H4 hand-off measures that cost first by passing the sample `merged.tab`
 after the config file, then runs `index_haps` and `label` in a second
 invocation. An interrupted DAG needs `snakemake --unlock`, then
@@ -256,7 +263,7 @@ arcsv2 ml-predict --model model_v1 --calls merged.tab -o final.tab
 
 `ml-train` fits one logistic model per class (deletion, duplication, inversion, complex). Insertions are left out. Each class is featurized once. Out-of-fold fits, the final fit, and chromosome hold-out index that cache and refit only the PCA. With no extra flags the manifest keeps the same keys. Thresholds, `grouping`, and `chromosome_holdout` match the previous trainer. `ml-predict` still reads an old manifest.
 
-`--features f1+context` adds repeat, segdup, gap, GC, coverage, and a lower-bound length flag, and writes schema `arcsv2-f2`. `--model` is `logistic` (default), `xgboost`, `rf`, or `auto`. `arcsv2 ml-eval` compares those models on sample-grouped outer folds. `--outer-group chrom` uses chromosome folds instead. The comparison is in `docs/ML1_RESULTS.md` after it has been run.
+`--features f1+context` adds repeat, segdup, gap, GC, coverage, and a lower-bound length flag, and writes schema `arcsv2-f2`. `--model` is `logistic` (default), `xgboost`, `rf`, or `auto`. `arcsv2 ml-eval` compares those models on sample-grouped outer folds. `--outer-group chrom` uses chromosome folds instead. `--exclude-split` (repeatable) drops those rows before any fold is built. Logistic fills a missing coverage ratio with the training-fold median and adds a missing indicator. XGBoost keeps NaN. The ML-0 comparison is in `docs/ML1_RESULTS.md`. ML2 is below.
 
 Compare two manifests with:
 
@@ -267,6 +274,26 @@ python scripts/compare_manifest.py old.json new.json
 Thresholds must be identical. Other floats may differ by at most 1e-9 absolute and 1e-9 relative. The script prints `PASS` or `FAIL` and the largest absolute and relative difference.
 
 On `export/ml0/dataset.tsv` (130,009 labeled rows, 40 samples) the previous trainer took 38 min 02 s on Grace (job 20653724, 1 core, peak RSS 2.37 GB). This trainer took 150.5 s on a laptop (peak RSS 2.25 GiB). That laptop figure is not a Grace measurement. Numbers and the dataset layout are in `docs/ML_DATASET.md`.
+
+## ML2
+
+120 new genomes (100 `train_add`, 20 frozen `test`) plus the 40 ML-0 samples. `scripts/select_ml2_samples.py` picks them with family exclusion and a superpopulation balance (seed 204178949). Labeling finished with no failed jobs. `export/perf/ml2_baseline/report.md` covers 123 genomes (the 120 plus the 3-genome pilot): 7,669 SU, 63.9 SU per genome, wall 79 h 56 min from first submit to last end. `call` is 95% of the SU. Those call jobs were billed as 1 CPU even though the workflow passes `--threads 4`. `scripts/hpc/bench_call_threads.sh` times chr20 and chr1 at 1, 2, 4, and 8 cores before that resource changes.
+
+`arcsv2 ml-coverage` writes mean depth inside each call, on its flanks, and the chromosome median, from a BAM or a CRAM URL. It does not rewrite the call table. ML-0 coverage was backfilled from the CRAM URLs (`scripts/hpc/backfill_coverage.sbatch`, array `1-40%4`). A sample whose `coverage.tsv` already exists is skipped. `bedcov` sends regions in chunks of 500 and retries a failed chunk. If the 10x blacklist URL fails, `scripts/fetch_filter_beds.py` falls back to the pinned ENCODE v2 list and records which file was used. ML-0 and ML2 both labeled with an empty blacklist, so `frac_blacklist` was not recomputed.
+
+`scripts/build_ml2_dataset_v1.py` stacks `dataset_v0` and the ML2 `*.labeled.tsv` files. It keeps NA labels and does not impute coverage. `export/ml2/dataset_v1.summary.json`: 851,379 rows, 160 samples (40 `ml0`, 100 `train_add`, 20 `test`, four samples per superpopulation on the test split). Every row has coverage (`backfill` on ML-0, `computed` on ML2). Run it inside the 1.6.1 image:
+
+```bash
+cd $SCRATCH/arcsv2/repo
+singularity exec -B /scratch "$ARCSV2_SIF" env PYTHONPATH=python \
+  python scripts/build_ml2_dataset_v1.py \
+  --data-root "$SCRATCH/arcsv2" \
+  --out "$SCRATCH/arcsv2/repo/export/ml2"
+```
+
+`scripts/hpc/ml2_eval.sbatch` (medium, 1 core, 32G, 24h) runs both holdouts with `--exclude-split test` into `export/ml2/eval/{sample,chrom}`. On the sample holdout, xgboost f1+context average precision is 0.998 (deletion), 0.995 (duplication), 0.998 (inversion), and 0.971 (complex). The chromosome holdout is lower: 0.981, 0.975, 0.690, and 0.917. Inversion on chromosome folds prefers logistic f1+context (AP 0.846).
+
+`scripts/ml2_test_score.py` fits on the 140 non-test samples and scores the 20 test samples once. `export/ml2/test/report.md`: deletion xgboost f1+context AP 0.998 (precision 0.997 at the training recall ≥ 0.90 threshold), duplication 0.996 / 0.994, inversion logistic f1+context 0.993 / 0.973, complex 0.972 / 0.932.
 
 ## Labels
 
@@ -282,7 +309,7 @@ A local dress rehearsal, 40 events on 2 Mb, is `make pilot-large` (or `python sc
 
 ## What is checked in tests
 
-Library KDE and robustness π, discordant-pair cliques and FDR, split-read types, soft-clip order invariance, uniform breakpoint intervals, affected length, the complex-type table, a constructed deletion call, `blocks_point`, 150 bp label flanks, the pilot check (label 1 on called events, misses reported), feature rows, label criteria, merge-filter allele frequency, VCF records, a deterministic simulator checksum, and dashboard truth-matching (correct, wrong genotype, wrong type, missed, false call). `tests/test_train_perf.py` checks that cached PCA columns and vectorized scores match `featurize_row` and `_logistic_prob`, and that `fit_labeled_calls` reproduces `tests/fixtures/train_perf/manifest.json`. Cluster tests check the three SLURM profiles (dry-run when Snakemake 8.30 and the SLURM plugin are installed), the Grace runtime cap, and that `mmi-validate` fails closed. The container job also runs the mappy and pysam tests and the 200 kb label workflow.
+Library KDE and robustness π, discordant-pair cliques and FDR, split-read types, soft-clip order invariance, uniform breakpoint intervals, affected length, the complex-type table, a constructed deletion call, `blocks_point`, 150 bp label flanks, the pilot check (label 1 on called events, misses reported), feature rows, label criteria, merge-filter allele frequency, VCF records, a deterministic simulator checksum, and dashboard truth-matching (correct, wrong genotype, wrong type, missed, false call). `tests/test_train_perf.py` checks that cached PCA columns and vectorized scores match `featurize_row` and `_logistic_prob`, and that `fit_labeled_calls` reproduces `tests/fixtures/train_perf/manifest.json`. Cluster tests check the three SLURM profiles (dry-run when Snakemake 8.30 and the SLURM plugin are installed), the Grace runtime cap, the per-genome SU line, and that `mmi-validate` fails closed. `tests/test_ml2_scale.py` and `tests/test_ml2_dataset.py` cover sample selection, coverage chunks, `dataset_v1` splits, and `--exclude-split`. The container job also runs the mappy and pysam tests and the 200 kb label workflow.
 
 Oracle parity against `example/expected_output.tab` needs the original install and the example BAM. See `docs/PARITY.md`.
 

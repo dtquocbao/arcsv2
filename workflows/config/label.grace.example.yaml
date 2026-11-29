@@ -1,23 +1,25 @@
 # Grace service-unit settings. Copy the keys you need into the cluster
 # label config. Do not replace laptop workflows/config/label.yaml.
 #
-# Grace bills max(cores, memory / 7.5 GB) per node-hour. A job that asks for
-# 1 thread and 32 GB is charged as 32/7.5 ≈ 5 cores. Matching threads to
-# memory keeps the charge on the cores you actually use:
-#   label_mem_mb 30000 is 30 GB, and 4 threads * 7.5 GB = 30 GB, so a label
-#   job is billed for 4 cores.
-#   call threads 4 covers the length-scaled call memory (chr1 is about 9 GB,
-#   under 4 * 7.5 GB).
-# Paths (data_root, reference, gaps, cram, BEDs) stay absolute under
-# /scratch/user/dtquocbao/arcsv2/... and are not set here.
+# Grace bills max(cores, memory / 7.5 GB) per hour. A job that asks for
+# 1 core and 28 GB is charged as 28/7.5 = 3.7 cores. Keep memory at or under
+# cores * 7.5 GB so the charge stays on cores you actually use.
+#
+# Threads are real cores: label.smk passes call_threads and label_threads to
+# SLURM as cpus_per_task. Before that change (ML2 run, Nov 2026) every job got
+# 1 CPU, so call ran 4 threads on 1 core while paying for 3.7 cores of memory:
+# 63.9 SU per genome, call 95% of it, call memory 8% used (export/perf/ml2_baseline).
+#
+# call: thread benchmark (scripts/hpc/bench_call_threads.sh, HG03195 chr1,
+#   2026-11-29): 1/2/4/8 cores = 1.00/1.83/2.60/2.97x faster, identical output,
+#   memory flat (chr1 6 GB; ML2 max 10 GB). 2 cores costs +9% core-hours for
+#   1.83x; 4 cores costs +53% for 2.6x. 2 cores includes 15 GB at no charge.
+call_threads: 2
+call_mem_mb: 15000
+# Walltime is billed as used, so a loose limit is free; only a killed attempt
+# costs. 2.0 min/Mb came from the H4 chr3 timeout at 0.5 min/Mb.
+call_min_per_mb: 2.0
+# label: 4 cores * 7.5 GB = 30 GB, billed as 4 cores either way.
 label_mem_mb: 30000
 label_threads: 4
 threads: 4
-# Call sizing from H4 (HG01884 whole genome, 2026-11-22):
-#   chr9 was OOM-killed at the length-scaled 5.1 GB; chr3 timed out at
-#   0.5 min/Mb (99 min) with 1,800 of 7,741 loci genotyped. Both retries cost
-#   SU (chr3 about 6.7 SU). A 4-thread call is billed for 4 cores up to 30 GB,
-#   so a 28 GB floor is free. Walltime is billed as used, so a loose limit is
-#   free too; only a killed attempt costs.
-mem_mb_floor: 28000
-call_min_per_mb: 2.0

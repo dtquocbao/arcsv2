@@ -91,7 +91,19 @@ def label_runtime_min(_wildcards) -> int:
     return int(config.get("label_runtime_min", 480))
 
 
+# Call threads become real SLURM cores (cpus_per_task). Without it the slurm
+# plugin allocated 1 CPU per job and ``--threads 4`` ran on that one core
+# (ML2 baseline, export/perf/ml2_baseline). Thread benchmark on Grace
+# (bench_call_threads.sh, HG03195 chr1): 1/2/4/8 cores -> 1.00/1.83/2.60/2.97x,
+# identical output. 2 cores is the cost/speed sweet spot (+9% core-hours).
+CALL_THREADS = int(config.get("call_threads", config.get("threads", 4)))
+
+
 def call_mem_mb(wildcards) -> int:
+    # Fixed call memory. Grace bills max(cores, GB / 7.5), so 15 GB is free at
+    # 2 cores; ML2 peak RSS was 10 GB (chr1). Retries still multiply by attempt.
+    if config.get("call_mem_mb"):
+        return int(config["call_mem_mb"])
     if str(config.get("mem_mb_mode", "scaled")).lower() == "flat":
         return int(config.get("mem_mb", 8000))
     length = CHROM_LEN_BP.get(wildcards.chrom)
@@ -193,8 +205,9 @@ rule call:
         bai=data("work/{sample}/{chrom}.bam.bai"),
     output:
         results("{sample}/{chrom}/arcsv_out.tab"),
-    threads: int(config.get("threads", 4))
+    threads: CALL_THREADS
     resources:
+        cpus_per_task=CALL_THREADS,
         mem_mb=lambda wc, attempt: call_mem_mb(wc) * attempt,
         runtime=lambda wc, attempt: _cap(call_runtime_min(wc) * attempt, "medium"),
     params:
@@ -301,6 +314,7 @@ rule label:
         labels("{sample}.labeled.tsv"),
     threads: label_threads
     resources:
+        cpus_per_task=lambda wc: label_threads(wc),
         mem_mb=lambda wc, attempt: label_mem_mb(wc) * attempt,
         runtime=lambda wc, attempt: _cap(label_runtime_min(wc) * attempt, "medium"),
     params:
