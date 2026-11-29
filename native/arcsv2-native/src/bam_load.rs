@@ -396,13 +396,17 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn fetched(&self) -> &str {
+    /// Lifetime is the caller's chrom string, not `&self`, so the pair loop
+    /// can mutate `pairs` / `takes` while this name is still in use.
+    fn fetched(&self) -> &'a str {
         self.chrom.unwrap_or("")
     }
 
     fn note_read(&mut self, read: &CompactRead) {
         if self.chrom_name.is_empty() {
-            self.chrom_name = rname_text(read, self.fetched()).to_string();
+            let fetched = self.fetched();
+            let name = rname_text(read, fetched).to_string();
+            self.chrom_name = name;
         }
         self.chrom_end = self.chrom_end.max(aligned_end(read));
     }
@@ -456,8 +460,9 @@ impl<'a> Emitter<'a> {
         if a_unmapped || b_unmapped {
             let (anchor, mate) = if a_unmapped { (&b, &a) } else { (&a, &b) };
             if on_target(anchor, self.chrom, self.start, self.end) {
+                let fetched = self.fetched();
                 hanging_push(&mut self.pairs, anchor, mate, false);
-                maybe_take(&mut self.takes, anchor, self.fetched());
+                maybe_take(&mut self.takes, anchor, fetched);
             }
             return;
         }
