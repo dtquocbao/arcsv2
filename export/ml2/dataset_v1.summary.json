@@ -1,0 +1,295 @@
+{
+  "dataset_version": "ml2-dataset-v1",
+  "n_rows": 851379,
+  "n_samples": 160,
+  "label_counts": {
+    "train_add": {
+      "insertion": {
+        "0": 0,
+        "1": 0,
+        "NA": 203883
+      },
+      "deletion": {
+        "0": 35799,
+        "1": 222824,
+        "NA": 2263
+      },
+      "duplication": {
+        "0": 9337,
+        "1": 33568,
+        "NA": 508
+      },
+      "complex": {
+        "0": 13813,
+        "1": 10621,
+        "NA": 1105
+      },
+      "inversion": {
+        "0": 220,
+        "1": 355,
+        "NA": 294
+      }
+    },
+    "ml0": {
+      "insertion": {
+        "0": 0,
+        "1": 0,
+        "NA": 78495
+      },
+      "deletion": {
+        "0": 14417,
+        "1": 89009,
+        "NA": 916
+      },
+      "complex": {
+        "0": 5349,
+        "1": 4276,
+        "NA": 415
+      },
+      "duplication": {
+        "0": 3600,
+        "1": 13117,
+        "NA": 202
+      },
+      "inversion": {
+        "0": 96,
+        "1": 145,
+        "NA": 104
+      }
+    },
+    "test": {
+      "insertion": {
+        "0": 0,
+        "1": 0,
+        "NA": 40826
+      },
+      "complex": {
+        "0": 2609,
+        "1": 2091,
+        "NA": 223
+      },
+      "deletion": {
+        "0": 7129,
+        "1": 44395,
+        "NA": 454
+      },
+      "duplication": {
+        "0": 1778,
+        "1": 6867,
+        "NA": 96
+      },
+      "inversion": {
+        "0": 42,
+        "1": 77,
+        "NA": 61
+      }
+    }
+  },
+  "superpopulation_counts": {
+    "train_add": {
+      "EUR": 18,
+      "EAS": 20,
+      "AMR": 21,
+      "AFR": 21,
+      "SAS": 20
+    },
+    "ml0": {
+      "EUR": 8,
+      "EAS": 8,
+      "AMR": 8,
+      "AFR": 8,
+      "SAS": 8
+    },
+    "test": {
+      "EUR": 4,
+      "EAS": 4,
+      "AMR": 4,
+      "AFR": 4,
+      "SAS": 4
+    }
+  },
+  "coverage_source_counts": {
+    "train_add": {
+      "computed": 534590,
+      "backfill": 0,
+      "missing": 0
+    },
+    "ml0": {
+      "computed": 0,
+      "backfill": 210141,
+      "missing": 0
+    },
+    "test": {
+      "computed": 106648,
+      "backfill": 0,
+      "missing": 0
+    }
+  },
+  "blacklist": "ML-0 and ML2 used blacklist: \"\". frac_blacklist was not recomputed (0 where the v0 builder had no bed).",
+  "inputs": {
+    "data_root": "/scratch/user/dtquocbao/arcsv2",
+    "ml0": "/scratch/user/dtquocbao/arcsv2/ml/ml0/dataset_v0.tsv.gz",
+    "label_dirs": [
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_pilot"
+    ],
+    "labeled_tables": [
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/HG00290.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/HG01081.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/HG01192.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/HG02165.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/HG02818.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/HG03195.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/HG04157.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/HG04204.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/NA18960.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch01/NA20503.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/HG00128.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/HG00235.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/HG01106.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/HG01496.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/HG02178.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/HG03874.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/HG04199.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/NA18508.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/NA19087.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch02/NA19909.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG00232.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG00321.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG00597.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG01261.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG01975.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG02083.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG02698.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG03225.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/HG03239.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch03/NA19043.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/HG00097.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/HG00741.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/HG01074.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/HG02622.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/HG03470.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/NA18943.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/NA18976.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/NA20799.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/NA20905.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch04/NA21144.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/HG00253.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/HG00733.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/HG01243.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/HG02257.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/HG02392.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/HG03017.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/HG03942.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/NA18970.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/NA19159.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch05/NA20809.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/HG00133.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/HG01255.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/HG01943.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/HG02027.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/HG02074.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/HG02717.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/HG02738.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/HG03516.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/NA20827.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch06/NA21110.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/HG00146.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/HG00544.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/HG00639.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/HG01993.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/HG02132.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/HG02723.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/HG02984.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/HG04115.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/NA20805.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch07/NA21106.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/HG00099.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/HG00329.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/HG01175.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/HG02004.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/HG02514.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/HG03704.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/NA18570.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/NA20282.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/NA20346.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch08/NA21093.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/HG00350.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/HG00658.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/HG02273.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/HG02300.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/HG02886.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/HG03270.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/HG03710.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/HG04187.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/NA18747.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch09/NA20806.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/HG01358.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/HG01361.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/HG02056.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/HG02293.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/HG02615.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/HG03540.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/HG03654.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/HG03831.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/NA18948.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_batch10/NA19835.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG00280.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG00323.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG00344.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG00621.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG01433.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG01530.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG01952.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG01969.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG01981.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG02015.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG02583.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG02630.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG02809.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG03583.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG03669.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG03834.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG04160.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/HG04184.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/NA18944.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_test/NA18945.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_pilot/HG01192.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_pilot/HG03195.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2_pilot/NA18960.labeled.tsv"
+    ],
+    "results_dirs": [
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch01",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch02",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch03",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch04",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch05",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch06",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch07",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch08",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch09",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_batch10",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_pilot",
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2_test"
+    ],
+    "backfill_dir": "/scratch/user/dtquocbao/arcsv2/ml/coverage_backfill",
+    "test_samples": "/scratch/user/dtquocbao/arcsv2/repo/workflows/config/samples.ml2.test.tsv",
+    "config_dir": "/scratch/user/dtquocbao/arcsv2/repo/workflows/config",
+    "tsv_gz": "/scratch/user/dtquocbao/arcsv2/repo/export/ml2/dataset_v1.tsv.gz",
+    "parquet": null
+  },
+  "notes": {
+    "na_kept": true,
+    "coverage_imputed": false
+  }
+}
