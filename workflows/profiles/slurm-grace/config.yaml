@@ -11,6 +11,10 @@
 executor: slurm
 jobs: 200                 # ML2 baseline: queue wait ~0 at 100; 200 jobs x 2 cores = 400 cores max
 restart-times: 2
+# Keep per-job logs of successful jobs: call writes timestamped stage lines
+# ([call:chrN 123.4s] stage: ...) that the perf work reads. The plugin
+# deletes them by default.
+slurm-keep-successful-logs: true
 latency-wait: 120
 printshellcmds: true
 software-deployment-method: apptainer
