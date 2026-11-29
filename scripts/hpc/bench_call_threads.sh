@@ -51,7 +51,7 @@ fi
 
 SAMPLE="${1:-HG03195}"
 CRAM=$(grep -hv '^#' "${ROOT}"/repo/workflows/config/samples.ml2.*.tsv |
-  awk -F'\t' -v s="${SAMPLE}" '$1=="sample"{for(i=1;i<=NF;i++) if($i=="cram_url") c=i; next} c && $1==s{print $c; exit}')
+  awk -F'\t' -v s="${SAMPLE}" '$1=="sample"{for(i=1;i<=NF;i++) if($i=="cram_url") c=i; next} c && $1==s && !done{print $c; done=1}' || true)
 if [[ -z "${CRAM}" ]]; then
   echo "no cram_url for ${SAMPLE} in samples.ml2.*.tsv" >&2
   exit 1
