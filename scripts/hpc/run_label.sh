@@ -42,7 +42,7 @@ else
   export PATH="${ENV_PREFIX}/bin:${PATH}"
 fi
 
-export ARCSV2_SIF="${ARCSV2_SIF:-${PREFIX}/sif/arcsv2_1.7.0.sif}"
+export ARCSV2_SIF="${ARCSV2_SIF:-${PREFIX}/sif/arcsv2_1.7.1.sif}"
 # Grace compute nodes have no direct internet. Set these before snakemake
 # starts: the profile expands $http_proxy into apptainer-args, and SLURM's
 # default --export=ALL forwards the variables into each job.
