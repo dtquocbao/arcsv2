@@ -268,17 +268,42 @@ def merge_microhomology(
     used_l: set[int] = set()
     used_r: set[int] = set()
     intervals: list[tuple[int, int, int, int]] = []
-    for i, lc in enumerate(left):
-        for j, rc in enumerate(right):
-            if i in used_l or j in used_r:
-                continue
-            if abs(lc.pos - rc.pos) > max_distance:
-                continue
-            if lc.aligned_start < rc.aligned_end and rc.aligned_start < lc.aligned_end:
-                a, b = sorted((lc.pos, rc.pos))
-                intervals.append((a, b if b > a else a + 1, lc.n_reads, rc.n_reads))
-                used_l.add(i)
-                used_r.add(j)
+    right_pos = [rc.pos for rc in right]
+    if all(right_pos[k] <= right_pos[k + 1] for k in range(len(right_pos) - 1)):
+        # Fast path, same result as the all-pairs loop below. Right clusters are
+        # sorted by position, so the only candidates for ``lc`` are the window
+        # pos within max_distance, found by bisect. The old loop scanned j in
+        # ascending order and the first unused overlapping j won (after which
+        # ``i in used_l`` skipped the rest); scanning the window in ascending
+        # order picks the same j. All-pairs was O(L x R) and dominated
+        # load_convert on chr1 (about 400 s).
+        from bisect import bisect_left, bisect_right
+
+        for i, lc in enumerate(left):
+            lo = bisect_left(right_pos, lc.pos - max_distance)
+            hi = bisect_right(right_pos, lc.pos + max_distance)
+            for j in range(lo, hi):
+                if j in used_r:
+                    continue
+                rc = right[j]
+                if lc.aligned_start < rc.aligned_end and rc.aligned_start < lc.aligned_end:
+                    a, b = sorted((lc.pos, rc.pos))
+                    intervals.append((a, b if b > a else a + 1, lc.n_reads, rc.n_reads))
+                    used_l.add(i)
+                    used_r.add(j)
+                    break
+    else:
+        for i, lc in enumerate(left):
+            for j, rc in enumerate(right):
+                if i in used_l or j in used_r:
+                    continue
+                if abs(lc.pos - rc.pos) > max_distance:
+                    continue
+                if lc.aligned_start < rc.aligned_end and rc.aligned_start < lc.aligned_end:
+                    a, b = sorted((lc.pos, rc.pos))
+                    intervals.append((a, b if b > a else a + 1, lc.n_reads, rc.n_reads))
+                    used_l.add(i)
+                    used_r.add(j)
     # Unpaired clusters become 1-bp intervals.
     for i, lc in enumerate(left):
         if i not in used_l:
