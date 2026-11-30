@@ -16,6 +16,7 @@ from arcsv2.engine.breakpoints import (
     Softclip,
     classify_split_flags,
     cluster_softclips,
+    cluster_softclips_columns,
     merge_microhomology,
 )
 
@@ -151,6 +152,36 @@ def clip_breakpoints(clips: list[Softclip], cfg: CallConfig) -> list[Breakpoint]
     for start, end, n_left, n_right in merge_microhomology(clusters, cfg.microhomology_distance):
         interval_end = end if end > start else start + 1
         # A 1-bp interval stores the clip at ``start``. A wider pair stores the right-hand clip.
+        clip_pos = start if interval_end == start + 1 else end
+        pieces.append(
+            Breakpoint(
+                start,
+                interval_end,
+                n_softclip=n_left + n_right,
+                n_clip_left=n_left,
+                n_clip_right=n_right,
+                clip_pos=clip_pos,
+            )
+        )
+    return pieces
+
+
+def clip_breakpoints_from_columns(
+    pos,
+    side,
+    mapq,
+    aligned_start,
+    aligned_end,
+    cfg: CallConfig,
+) -> list[Breakpoint]:
+    """``clip_breakpoints`` over clip columns. Same breakpoints, no Softclip objects."""
+    clusters = cluster_softclips_columns(
+        pos, side, mapq, aligned_start, aligned_end, cfg.softclip_merge_distance
+    )
+    clusters = [c for c in clusters if c.n_reads >= cfg.min_softclip_support]
+    pieces: list[Breakpoint] = []
+    for start, end, n_left, n_right in merge_microhomology(clusters, cfg.microhomology_distance):
+        interval_end = end if end > start else start + 1
         clip_pos = start if interval_end == start + 1 else end
         pieces.append(
             Breakpoint(

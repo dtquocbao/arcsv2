@@ -37,11 +37,21 @@ def load_bam_pairs(
     filter_high_nm: bool = False,
     max_nm: int = 5,
     filter_both_mates_clipped: bool = False,
+    min_mapq: int = 20,
+    min_mapq_softclip: int = 10,
+    max_edge_span: int = 2_000_000,
+    min_clipped_bases: int = 5,
+    min_clipped_qual: int = 15,
+    lowqual_trim_extra: int = 5,
 ) -> dict[str, Any]:
-    """Call the Rust BAM loader. Raises RuntimeError if the extension is missing."""
+    """Call the Rust BAM loader. Raises RuntimeError if the extension is missing.
+
+    Older wheels do not take the clip/split thresholds. Those calls fall back
+    to the previous signature, and the result has no ``discover_native`` key.
+    """
     if _NATIVE is None or not hasattr(_NATIVE, "load_bam_pairs"):
         raise RuntimeError("arcsv2_native.load_bam_pairs is not available")
-    return _NATIVE.load_bam_pairs(
+    args = (
         path,
         chrom,
         start,
@@ -53,6 +63,18 @@ def load_bam_pairs(
         int(max_nm),
         bool(filter_both_mates_clipped),
     )
+    try:
+        return _NATIVE.load_bam_pairs(
+            *args,
+            int(min_mapq),
+            int(min_mapq_softclip),
+            int(max_edge_span),
+            int(min_clipped_bases),
+            int(min_clipped_qual),
+            int(lowqual_trim_extra),
+        )
+    except TypeError:
+        return _NATIVE.load_bam_pairs(*args)
 
 
 def build_graph_available() -> bool:

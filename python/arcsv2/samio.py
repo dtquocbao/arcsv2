@@ -21,6 +21,7 @@ from arcsv2.engine.evidence import (
     aligned_length,
     cigar_ops,
     clip_breakpoints,
+    clip_breakpoints_from_columns,
     parse_split,
     softclips_from_alignment,
     split_breakpoints,
@@ -310,6 +311,34 @@ def _iter_alignments(
         yield from iter_sam(path)
 
 
+def _splits_from_native(raw) -> list[SplitHit]:
+    """Build the few thousand ``SplitHit`` objects from native columns."""
+    n = int(raw.get("n_splits", 0))
+    types = raw["split_type"]
+    chroms = raw["split_chrom"]
+    hits: list[SplitHit] = []
+    for i in range(n):
+        hits.append(
+            SplitHit(
+                start1=int(raw["split_start1"][i]),
+                end1=int(raw["split_end1"][i]),
+                reverse1=bool(int(raw["split_reverse1"][i])),
+                start2=int(raw["split_start2"][i]),
+                end2=int(raw["split_end2"][i]),
+                reverse2=bool(int(raw["split_reverse2"][i])),
+                mapq=int(raw["split_mapq"][i]),
+                split_type=types[i],
+                bp1=(int(raw["split_bp1_lo"][i]), int(raw["split_bp1_hi"][i])),
+                bp2=(int(raw["split_bp2_lo"][i]), int(raw["split_bp2_hi"][i])),
+                chrom=chroms[i],
+                primary_start=int(raw["split_primary_start"][i]),
+                primary_reverse=bool(int(raw["split_primary_reverse"][i])),
+                qname_hash=int(raw["split_qname_hash"][i]),
+            )
+        )
+    return hits
+
+
 def _load_region_rust(
     path: str,
     chrom: str | None,
@@ -336,9 +365,16 @@ def _load_region_rust(
         filter_high_nm=bool(cfg.filter_high_nm),
         max_nm=int(cfg.max_nm),
         filter_both_mates_clipped=bool(cfg.filter_both_mates_clipped),
+        min_mapq=int(cfg.min_mapq),
+        min_mapq_softclip=int(cfg.min_mapq_softclip),
+        max_edge_span=int(cfg.max_edge_span),
+        min_clipped_bases=int(cfg.min_clipped_bases),
+        min_clipped_qual=int(cfg.min_clipped_qual),
+        lowqual_trim_extra=int(cfg.lowqual_trim_extra),
     )
     native_s = time.perf_counter() - t_native
     t_convert = time.perf_counter()
+    t_part = time.perf_counter()
     pairs = Pairs.from_arrays(
         start1=raw["start1"],
         end1=raw["end1"],
@@ -352,11 +388,16 @@ def _load_region_rust(
         lib_id=raw["lib_id"],
         flags=raw["flags"],
     )
+    convert_pairs = time.perf_counter() - t_part
+    t_part = time.perf_counter()
     splits: list[SplitHit] = []
     clips = []
-    # M4: columnar takes (preferred) or legacy list-of-dicts.
+    native_clips = bool(raw.get("discover_native"))
     n_takes = int(raw.get("n_takes", 0))
-    if n_takes > 0 and "take_start" in raw:
+    # Native columns (image 1.7.2+). Older wheels still return take records.
+    if native_clips:
+        splits = _splits_from_native(raw)
+    elif n_takes > 0 and "take_start" in raw:
         t_start = raw.pop("take_start")
         t_mapq = raw.pop("take_mapq")
         t_reverse = raw.pop("take_reverse")
@@ -426,31 +467,52 @@ def _load_region_rust(
                 )
             )
         del takes
-    extras = clip_breakpoints(clips, cfg) + split_breakpoints(splits)
+    convert_takes = time.perf_counter() - t_part
+    t_part = time.perf_counter()
+    import numpy as np
+
+    if native_clips:
+        extras = clip_breakpoints_from_columns(
+            raw["clip_pos"],
+            raw["clip_side"],
+            raw["clip_mapq"],
+            raw["clip_aligned_start"],
+            raw["clip_aligned_end"],
+            cfg,
+        ) + split_breakpoints(splits)
+        softclip_pos = np.asarray(raw["clip_pos"], dtype=np.int64)
+    else:
+        extras = clip_breakpoints(clips, cfg) + split_breakpoints(splits)
+        softclip_pos = np.asarray([c.pos for c in clips], dtype=np.int64)
+    convert_clip_bps = time.perf_counter() - t_part
     chrom_name = str(raw.get("chrom_name") or chrom or "")
     chrom_end = int(raw.get("chrom_end") or 0)
     n_aln = int(raw.get("n_aln", 0))
     n_insert_stat = int(raw.get("n_insert_stat", 0))
     peak_pending = raw.get("peak_pending")
-    # M4: keep only softclip positions for stamp/block-prep; drop Softclip objects.
-    import gc
-
-    import numpy as np
-
-    softclip_pos = np.asarray([c.pos for c in clips], dtype=np.int64)
     del clips
     del raw
-    gc.collect()
-    try:
-        import ctypes
+    t_part = time.perf_counter()
+    # Object-per-take wheels still need a collection. Columnar clips do not.
+    if not native_clips:
+        import gc
 
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except Exception:
-        pass
+        gc.collect()
+        try:
+            import ctypes
+
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+    convert_gc = time.perf_counter() - t_part
     convert_s = time.perf_counter() - t_convert
     if progress is not None:
         progress.add_time("load_native", native_s)
         progress.add_time("load_convert", convert_s)
+        progress.add_time("convert_pairs", convert_pairs)
+        progress.add_time("convert_takes", convert_takes)
+        progress.add_time("convert_clip_bps", convert_clip_bps)
+        progress.add_time("convert_gc", convert_gc)
         peak_txt = ""
         if peak_pending is not None:
             peak_txt = f", peak_pending={int(peak_pending):,}"

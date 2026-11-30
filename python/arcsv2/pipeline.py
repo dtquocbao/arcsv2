@@ -75,7 +75,14 @@ def _write_stage_times(dest: Path, prog: Progress, cfg: CallConfig, chrom: str) 
     for key in _STAGE_KEYS:
         payload[key] = round(stages[key], 6)
         if key == "load_bam":
-            for split in ("load_native", "load_convert"):
+            for split in (
+                "load_native",
+                "load_convert",
+                "convert_pairs",
+                "convert_takes",
+                "convert_clip_bps",
+                "convert_gc",
+            ):
                 payload[split] = round(float(prog.timings.get(split, 0.0)), 6)
     payload["total"] = round(sum(stages.values()), 6)
     payload["threads"] = int(cfg.threads)

@@ -95,6 +95,12 @@ pub struct LoadConfig {
     pub filter_high_nm: bool,
     pub max_nm: i64,
     pub filter_both_mates_clipped: bool,
+    pub min_mapq: i64,
+    pub min_mapq_softclip: i64,
+    pub max_edge_span: i64,
+    pub min_clipped_bases: i64,
+    pub min_clipped_qual: i64,
+    pub lowqual_trim_extra: i64,
 }
 
 impl Default for LoadConfig {
@@ -105,6 +111,12 @@ impl Default for LoadConfig {
             filter_high_nm: false,
             max_nm: 5,
             filter_both_mates_clipped: false,
+            min_mapq: 20,
+            min_mapq_softclip: 10,
+            max_edge_span: 2_000_000,
+            min_clipped_bases: 5,
+            min_clipped_qual: 15,
+            lowqual_trim_extra: 5,
         }
     }
 }
@@ -119,6 +131,8 @@ pub struct LoadResult {
     pub n_insert_stat: u64,
     /// High-water mark of the pending-mate map (after each insert).
     pub peak_pending: u64,
+    /// Clips and splits derived from ``takes``, in take order.
+    pub discover: crate::takes::TakeDiscover,
 }
 
 fn cigar_string(rec: &bam::Record) -> String {
@@ -863,6 +877,29 @@ pub fn load_bam_region(
     }
     let peak_pending = pending.peak as u64;
     emitter.finish_pending(pending.into_ordered());
+    let discover_cfg = crate::takes::DiscoverCfg {
+        min_mapq: cfg.min_mapq,
+        min_mapq_softclip: cfg.min_mapq_softclip,
+        max_edge_span: cfg.max_edge_span,
+        min_clipped_bases: cfg.min_clipped_bases,
+        min_clipped_qual: cfg.min_clipped_qual,
+        lowqual_trim_extra: cfg.lowqual_trim_extra,
+    };
+    let discover_in: Vec<crate::takes::TakeIn<'_>> = emitter
+        .takes
+        .iter()
+        .map(|take| crate::takes::TakeIn {
+            qname: &take.qname,
+            rname: &take.rname,
+            start: take.start,
+            mapq: take.mapq as i64,
+            cigar: &take.cigar,
+            reverse: take.reverse,
+            sa: &take.sa,
+            qual: &take.qual,
+        })
+        .collect();
+    let discover = crate::takes::discover_takes(&discover_in, &discover_cfg);
     let mut result = LoadResult {
         pairs: emitter.pairs,
         takes: emitter.takes,
@@ -871,6 +908,7 @@ pub fn load_bam_region(
         n_aln,
         n_insert_stat: emitter.n_insert_stat,
         peak_pending,
+        discover,
     };
     if result.chrom_name.is_empty() {
         result.chrom_name = chrom.unwrap_or("").to_string();

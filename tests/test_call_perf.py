@@ -243,6 +243,10 @@ def test_stage_times_json_and_metrics(tmp_path):
     assert payload["insertions"] == 2.0
     assert payload["load_native"] == 1.0
     assert payload["load_convert"] == 0.5
+    assert payload["convert_pairs"] == 0.0
+    assert payload["convert_takes"] == 0.0
+    assert payload["convert_clip_bps"] == 0.0
+    assert payload["convert_gc"] == 0.0
     # The split is a breakdown of load_bam, not extra time in the total.
     assert abs(payload["total"] - 8.25) < 1e-6
     assert list(payload).index("load_native") == list(payload).index("load_bam") + 1
@@ -255,6 +259,7 @@ def test_stage_times_json_and_metrics(tmp_path):
     assert "load_bam" in text
     assert "load_native" in text
     assert "load_convert" in text
+    assert "convert_takes" in text
     assert "chr20" in text
     assert "median" in text
     assert not (out / "jobs.tsv").exists()

@@ -8,6 +8,7 @@ mod bam_load;
 mod cigar;
 mod graph_build;
 mod hashutil;
+mod takes;
 
 use bam_load::{load_bam_region, LoadConfig, LoadResult};
 use graph_build::{
@@ -77,37 +78,93 @@ fn load_result_to_py(py: Python<'_>, mut result: LoadResult) -> PyResult<PyObjec
     out.set_item("n_insert_stat", result.n_insert_stat)?;
     out.set_item("peak_pending", result.peak_pending)?;
 
-    // M4: columnar takes (no per-take PyDict). Parallel string lists + arrays.
-    let takes_rust = std::mem::take(&mut result.takes);
-    let nt = takes_rust.len();
-    let mut t_start = Vec::with_capacity(nt);
-    let mut t_mapq = Vec::with_capacity(nt);
-    let mut t_reverse = Vec::with_capacity(nt);
-    let t_qname = PyList::empty_bound(py);
-    let t_rname = PyList::empty_bound(py);
-    let t_cigar = PyList::empty_bound(py);
-    let t_sa = PyList::empty_bound(py);
-    let t_qual = PyList::empty_bound(py);
-    for t in takes_rust {
-        t_start.push(t.start);
-        t_mapq.push(t.mapq);
-        t_reverse.push(u8::from(t.reverse));
-        t_qname.append(t.qname)?;
-        t_rname.append(t.rname)?;
-        t_cigar.append(t.cigar)?;
-        t_sa.append(t.sa)?;
-        t_qual.append(t.qual)?;
-    }
-    out.set_item("take_start", PyArray1::from_vec_bound(py, t_start))?;
-    out.set_item("take_mapq", PyArray1::from_vec_bound(py, t_mapq))?;
-    out.set_item("take_reverse", PyArray1::from_vec_bound(py, t_reverse))?;
-    out.set_item("take_qname", t_qname)?;
-    out.set_item("take_rname", t_rname)?;
-    out.set_item("take_cigar", t_cigar)?;
-    out.set_item("take_sa", t_sa)?;
-    out.set_item("take_qual", t_qual)?;
-    out.set_item("n_takes", nt)?;
+    // Takes were already turned into clip/split columns. Drop the strings
+    // instead of building a Python object per read.
+    drop(std::mem::take(&mut result.takes));
+    write_discover(py, &out, std::mem::take(&mut result.discover))?;
     Ok(out.into())
+}
+
+fn write_discover(py: Python<'_>, out: &Bound<'_, PyDict>, discover: takes::TakeDiscover) -> PyResult<()> {
+    let clips = discover.clips;
+    let nc = clips.len();
+    let mut clip_pos = Vec::with_capacity(nc);
+    let mut clip_side = Vec::with_capacity(nc);
+    let mut clip_mapq = Vec::with_capacity(nc);
+    let mut clip_len = Vec::with_capacity(nc);
+    let mut clip_aligned_start = Vec::with_capacity(nc);
+    let mut clip_aligned_end = Vec::with_capacity(nc);
+    for clip in clips {
+        clip_pos.push(clip.pos);
+        clip_side.push(clip.side);
+        clip_mapq.push(clip.mapq);
+        clip_len.push(clip.clipped_len);
+        clip_aligned_start.push(clip.aligned_start);
+        clip_aligned_end.push(clip.aligned_end);
+    }
+    out.set_item("clip_pos", PyArray1::from_vec_bound(py, clip_pos))?;
+    out.set_item("clip_side", PyArray1::from_vec_bound(py, clip_side))?;
+    out.set_item("clip_mapq", PyArray1::from_vec_bound(py, clip_mapq))?;
+    out.set_item("clip_len", PyArray1::from_vec_bound(py, clip_len))?;
+    out.set_item("clip_aligned_start", PyArray1::from_vec_bound(py, clip_aligned_start))?;
+    out.set_item("clip_aligned_end", PyArray1::from_vec_bound(py, clip_aligned_end))?;
+    out.set_item("n_clips", nc)?;
+
+    let splits = discover.splits;
+    let ns = splits.len();
+    let mut start1 = Vec::with_capacity(ns);
+    let mut end1 = Vec::with_capacity(ns);
+    let mut reverse1 = Vec::with_capacity(ns);
+    let mut start2 = Vec::with_capacity(ns);
+    let mut end2 = Vec::with_capacity(ns);
+    let mut reverse2 = Vec::with_capacity(ns);
+    let mut mapq = Vec::with_capacity(ns);
+    let mut bp1_lo = Vec::with_capacity(ns);
+    let mut bp1_hi = Vec::with_capacity(ns);
+    let mut bp2_lo = Vec::with_capacity(ns);
+    let mut bp2_hi = Vec::with_capacity(ns);
+    let mut primary_start = Vec::with_capacity(ns);
+    let mut primary_reverse = Vec::with_capacity(ns);
+    let mut qname_hash = Vec::with_capacity(ns);
+    let split_type = PyList::empty_bound(py);
+    let split_chrom = PyList::empty_bound(py);
+    for hit in splits {
+        start1.push(hit.start1);
+        end1.push(hit.end1);
+        reverse1.push(u8::from(hit.reverse1));
+        start2.push(hit.start2);
+        end2.push(hit.end2);
+        reverse2.push(u8::from(hit.reverse2));
+        mapq.push(hit.mapq);
+        bp1_lo.push(hit.bp1_lo);
+        bp1_hi.push(hit.bp1_hi);
+        bp2_lo.push(hit.bp2_lo);
+        bp2_hi.push(hit.bp2_hi);
+        primary_start.push(hit.primary_start);
+        primary_reverse.push(u8::from(hit.primary_reverse));
+        qname_hash.push(hit.qname_hash);
+        split_type.append(hit.split_type)?;
+        split_chrom.append(hit.chrom)?;
+    }
+    out.set_item("split_start1", PyArray1::from_vec_bound(py, start1))?;
+    out.set_item("split_end1", PyArray1::from_vec_bound(py, end1))?;
+    out.set_item("split_reverse1", PyArray1::from_vec_bound(py, reverse1))?;
+    out.set_item("split_start2", PyArray1::from_vec_bound(py, start2))?;
+    out.set_item("split_end2", PyArray1::from_vec_bound(py, end2))?;
+    out.set_item("split_reverse2", PyArray1::from_vec_bound(py, reverse2))?;
+    out.set_item("split_mapq", PyArray1::from_vec_bound(py, mapq))?;
+    out.set_item("split_bp1_lo", PyArray1::from_vec_bound(py, bp1_lo))?;
+    out.set_item("split_bp1_hi", PyArray1::from_vec_bound(py, bp1_hi))?;
+    out.set_item("split_bp2_lo", PyArray1::from_vec_bound(py, bp2_lo))?;
+    out.set_item("split_bp2_hi", PyArray1::from_vec_bound(py, bp2_hi))?;
+    out.set_item("split_primary_start", PyArray1::from_vec_bound(py, primary_start))?;
+    out.set_item("split_primary_reverse", PyArray1::from_vec_bound(py, primary_reverse))?;
+    out.set_item("split_qname_hash", PyArray1::from_vec_bound(py, qname_hash))?;
+    out.set_item("split_type", split_type)?;
+    out.set_item("split_chrom", split_chrom)?;
+    out.set_item("n_splits", ns)?;
+    out.set_item("discover_native", true)?;
+    Ok(())
 }
 
 /// Load BAM/CRAM into M2 Pairs SoA arrays plus softclip/split take-records.
@@ -123,6 +180,12 @@ fn load_result_to_py(py: Python<'_>, mut result: LoadResult) -> PyResult<PyObjec
     filter_high_nm=false,
     max_nm=5,
     filter_both_mates_clipped=false,
+    min_mapq=20,
+    min_mapq_softclip=10,
+    max_edge_span=2_000_000,
+    min_clipped_bases=5,
+    min_clipped_qual=15,
+    lowqual_trim_extra=5,
 ))]
 fn load_bam_pairs(
     py: Python<'_>,
@@ -136,6 +199,12 @@ fn load_bam_pairs(
     filter_high_nm: bool,
     max_nm: i64,
     filter_both_mates_clipped: bool,
+    min_mapq: i64,
+    min_mapq_softclip: i64,
+    max_edge_span: i64,
+    min_clipped_bases: i64,
+    min_clipped_qual: i64,
+    lowqual_trim_extra: i64,
 ) -> PyResult<PyObject> {
     let cfg = LoadConfig {
         max_pair_distance,
@@ -143,11 +212,80 @@ fn load_bam_pairs(
         filter_high_nm,
         max_nm,
         filter_both_mates_clipped,
+        min_mapq,
+        min_mapq_softclip,
+        max_edge_span,
+        min_clipped_bases,
+        min_clipped_qual,
+        lowqual_trim_extra,
     };
     let result = py
         .allow_threads(|| load_bam_region(path, chrom, start, end, reference, &cfg))
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e))?;
     load_result_to_py(py, result)
+}
+
+/// Test entry: the same clip/split columns ``load_bam_pairs`` returns, from rows.
+#[pyfunction]
+#[pyo3(signature = (
+    qname,
+    rname,
+    start,
+    mapq,
+    cigar,
+    reverse,
+    sa,
+    qual,
+    min_mapq=20,
+    min_mapq_softclip=10,
+    max_edge_span=2_000_000,
+    min_clipped_bases=5,
+    min_clipped_qual=15,
+    lowqual_trim_extra=5,
+))]
+fn discover_takes_py(
+    py: Python<'_>,
+    qname: Vec<String>,
+    rname: Vec<String>,
+    start: Vec<i64>,
+    mapq: Vec<i64>,
+    cigar: Vec<String>,
+    reverse: Vec<bool>,
+    sa: Vec<String>,
+    qual: Vec<String>,
+    min_mapq: i64,
+    min_mapq_softclip: i64,
+    max_edge_span: i64,
+    min_clipped_bases: i64,
+    min_clipped_qual: i64,
+    lowqual_trim_extra: i64,
+) -> PyResult<PyObject> {
+    let n = qname.len();
+    let mut rows = Vec::with_capacity(n);
+    for i in 0..n {
+        rows.push(takes::TakeIn {
+            qname: &qname[i],
+            rname: &rname[i],
+            start: start[i],
+            mapq: mapq[i],
+            cigar: &cigar[i],
+            reverse: reverse[i],
+            sa: &sa[i],
+            qual: &qual[i],
+        });
+    }
+    let cfg = takes::DiscoverCfg {
+        min_mapq,
+        min_mapq_softclip,
+        max_edge_span,
+        min_clipped_bases,
+        min_clipped_qual,
+        lowqual_trim_extra,
+    };
+    let discovered = takes::discover_takes(&rows, &cfg);
+    let out = PyDict::new_bound(py);
+    write_discover(py, &out, discovered)?;
+    Ok(out.into())
 }
 
 fn arr_i64(a: PyReadonlyArray1<'_, i64>) -> PyResult<Vec<i64>> {
@@ -427,6 +565,7 @@ fn arcsv2_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_version, m)?)?;
     m.add_function(wrap_pyfunction!(rust_engine_available, m)?)?;
     m.add_function(wrap_pyfunction!(load_bam_pairs, m)?)?;
+    m.add_function(wrap_pyfunction!(discover_takes_py, m)?)?;
     m.add_function(wrap_pyfunction!(build_graph, m)?)?;
     Ok(())
 }

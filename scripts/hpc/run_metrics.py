@@ -338,7 +338,14 @@ STAGE_KEYS = (
     "genotype",
 )
 # Breakdown of load_bam. Shown in the table; not included in ``total``.
-LOAD_SPLIT_KEYS = ("load_native", "load_convert")
+LOAD_SPLIT_KEYS = (
+    "load_native",
+    "load_convert",
+    "convert_pairs",
+    "convert_takes",
+    "convert_clip_bps",
+    "convert_gc",
+)
 
 
 def _display_keys():

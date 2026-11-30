@@ -177,6 +177,83 @@ def cluster_softclips(clips: list[Softclip], merge_distance: int = 5) -> list[So
     return clusters
 
 
+def cluster_softclips_columns(
+    pos,
+    side,
+    mapq,
+    aligned_start,
+    aligned_end,
+    merge_distance: int = 5,
+) -> list[SoftclipCluster]:
+    """Same clusters as ``cluster_softclips``, read from parallel columns.
+
+    ``side`` is ``"L"`` / ``"R"`` or ``0`` / ``1`` (0 is left). No ``Softclip``
+    objects are built.
+    """
+    n = len(pos)
+    left: list[int] = []
+    right: list[int] = []
+    for i in range(n):
+        if _side_is_left(side[i]):
+            left.append(i)
+        else:
+            right.append(i)
+    clusters: list[SoftclipCluster] = []
+    for name, group in (("L", left), ("R", right)):
+        group.sort(key=lambda i: (int(pos[i]), int(mapq[i]), int(aligned_start[i])))
+        clusters.extend(
+            _cluster_column_side(
+                group, pos, mapq, aligned_start, aligned_end, name, merge_distance
+            )
+        )
+    clusters.sort(key=lambda c: (c.side, c.pos))
+    return clusters
+
+
+def _side_is_left(value) -> bool:
+    return value in (0, "L", b"L")
+
+
+def _cluster_column_side(group, pos, mapq, aligned_start, aligned_end, side, merge_distance):
+    bucket: list[int] = []
+    clusters: list[SoftclipCluster] = []
+
+    def flush() -> None:
+        if not bucket:
+            return
+        pos_mapq: dict[int, int] = defaultdict(int)
+        for i in bucket:
+            pos_mapq[int(pos[i])] += int(mapq[i])
+        chosen = min(pos_mapq, key=lambda p: (-pos_mapq[p], p))
+        clusters.append(
+            SoftclipCluster(
+                side=side,
+                pos=chosen,
+                n_reads=len(bucket),
+                sum_mapq=sum(int(mapq[i]) for i in bucket),
+                aligned_start=min(int(aligned_start[i]) for i in bucket),
+                aligned_end=max(int(aligned_end[i]) for i in bucket),
+            )
+        )
+
+    # ``group`` is sorted by position, so every bucket member is <= pos[i] and the
+    # last member has the largest position. The original "within merge_distance
+    # of any member" test, min(|pos[i] - pos[j]|), is therefore exactly
+    # pos[i] - pos[bucket[-1]]: O(1) instead of O(bucket). Dense clip pile-ups
+    # made the bucket scan quadratic.
+    last = 0
+    for i in group:
+        p_i = int(pos[i])
+        if bucket and p_i - last > merge_distance:
+            flush()
+            bucket = [i]
+        else:
+            bucket.append(i)
+        last = p_i
+    flush()
+    return clusters
+
+
 def merge_microhomology(
     clusters: list[SoftclipCluster],
     max_distance: int = 25,
