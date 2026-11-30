@@ -9,12 +9,12 @@ secondary, not duplicate, not QC-fail. MAPQ cuts are applied later, per use
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import dataclass, replace
 
 from arcsv2.config import CallConfig
 from arcsv2.engine.breakpoints import Breakpoint
 from arcsv2.engine.caller import PairRecord
-from arcsv2.engine.pairs import Pairs
 from arcsv2.engine.evidence import (
     SplitHit,
     _softclip_counts,
@@ -25,6 +25,7 @@ from arcsv2.engine.evidence import (
     softclips_from_alignment,
     split_breakpoints,
 )
+from arcsv2.engine.pairs import Pairs
 from arcsv2.progress import Progress
 
 FLAG_UNMAPPED = 0x4
@@ -323,6 +324,7 @@ def _load_region_rust(
 
     if progress is not None:
         progress.stage("load_bam", f"{path} (engine=rust)")
+    t_native = time.perf_counter()
     raw = native_mod.load_bam_pairs(
         path,
         chrom=chrom,
@@ -335,6 +337,8 @@ def _load_region_rust(
         max_nm=int(cfg.max_nm),
         filter_both_mates_clipped=bool(cfg.filter_both_mates_clipped),
     )
+    native_s = time.perf_counter() - t_native
+    t_convert = time.perf_counter()
     pairs = Pairs.from_arrays(
         start1=raw["start1"],
         end1=raw["end1"],
@@ -427,6 +431,7 @@ def _load_region_rust(
     chrom_end = int(raw.get("chrom_end") or 0)
     n_aln = int(raw.get("n_aln", 0))
     n_insert_stat = int(raw.get("n_insert_stat", 0))
+    peak_pending = raw.get("peak_pending")
     # M4: keep only softclip positions for stamp/block-prep; drop Softclip objects.
     import gc
 
@@ -442,12 +447,18 @@ def _load_region_rust(
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except Exception:
         pass
+    convert_s = time.perf_counter() - t_convert
     if progress is not None:
+        progress.add_time("load_native", native_s)
+        progress.add_time("load_convert", convert_s)
+        peak_txt = ""
+        if peak_pending is not None:
+            peak_txt = f", peak_pending={int(peak_pending):,}"
         progress.stage(
             "load_bam done",
             f"{n_aln:,} alignments -> {len(pairs):,} pairs, "
             f"{len(extras)} breakpoints, {len(splits)} splits "
-            f"(insert_stats={n_insert_stat:,}, engine=rust)",
+            f"(insert_stats={n_insert_stat:,}, engine=rust{peak_txt})",
         )
     return pairs, extras, splits, chrom_name, chrom_end, softclip_pos
 

@@ -227,6 +227,8 @@ def test_stage_times_json_and_metrics(tmp_path):
     progress = Progress(label="t", quiet=True)
     for name, seconds in (
         ("load_bam", 1.5),
+        ("load_native", 1.0),
+        ("load_convert", 0.5),
         ("fit_libs", 0.25),
         ("discover", 0.5),
         ("build_graph", 0.75),
@@ -239,7 +241,11 @@ def test_stage_times_json_and_metrics(tmp_path):
     assert payload["threads"] == 4
     assert payload["chrom"] == "chr20"
     assert payload["insertions"] == 2.0
+    assert payload["load_native"] == 1.0
+    assert payload["load_convert"] == 0.5
+    # The split is a breakdown of load_bam, not extra time in the total.
     assert abs(payload["total"] - 8.25) < 1e-6
+    assert list(payload).index("load_native") == list(payload).index("load_bam") + 1
 
     metrics = _load_run_metrics()
     out = tmp_path / "report"
@@ -247,6 +253,8 @@ def test_stage_times_json_and_metrics(tmp_path):
     assert rc == 0
     text = (out / "report.md").read_text(encoding="utf-8")
     assert "load_bam" in text
+    assert "load_native" in text
+    assert "load_convert" in text
     assert "chr20" in text
     assert "median" in text
     assert not (out / "jobs.tsv").exists()

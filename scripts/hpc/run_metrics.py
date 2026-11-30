@@ -337,6 +337,12 @@ STAGE_KEYS = (
     "insertions",
     "genotype",
 )
+# Breakdown of load_bam. Shown in the table; not included in ``total``.
+LOAD_SPLIT_KEYS = ("load_native", "load_convert")
+
+
+def _display_keys():
+    return ("load_bam",) + LOAD_SPLIT_KEYS + STAGE_KEYS[1:]
 
 
 def load_stage_times(root):
@@ -364,6 +370,8 @@ def load_stage_times(root):
         }
         for key in STAGE_KEYS:
             row[key] = float(data.get(key, 0.0))
+        for key in LOAD_SPLIT_KEYS:
+            row[key] = float(data.get(key, 0.0))
         row["total"] = float(data.get("total", sum(row[key] for key in STAGE_KEYS)))
         rows.append(row)
     rows.sort(key=lambda item: (item["sample"], str(item["chrom"])))
@@ -372,7 +380,7 @@ def load_stage_times(root):
 
 def stage_section(rows):
     """Markdown table of per-stage seconds, with a median row."""
-    headers = ["Sample", "Chrom", "Threads"] + list(STAGE_KEYS) + ["Total"]
+    headers = ["Sample", "Chrom", "Threads"] + list(_display_keys()) + ["Total"]
     lines = [
         "## Stage times",
         "",
@@ -385,12 +393,12 @@ def stage_section(rows):
 
     for row in rows:
         fields = [row["sample"], str(row["chrom"]), str(row["threads"])]
-        fields.extend(cell(row[key]) for key in STAGE_KEYS)
+        fields.extend(cell(row[key]) for key in _display_keys())
         fields.append(cell(row["total"]))
         lines.append("| " + " | ".join(fields) + " |")
     if rows:
         fields = ["median", "", ""]
-        for key in list(STAGE_KEYS) + ["total"]:
+        for key in list(_display_keys()) + ["total"]:
             fields.append(cell(statistics.median([row[key] for row in rows])))
         lines.append("| " + " | ".join(fields) + " |")
     lines.append("")

@@ -65,9 +65,18 @@ _STAGE_KEYS = (
 
 
 def _write_stage_times(dest: Path, prog: Progress, cfg: CallConfig, chrom: str) -> None:
-    """Seconds per stage, next to ``arcsv_out.tab``. Written before VCF export."""
+    """Seconds per stage, next to ``arcsv_out.tab``. Written before VCF export.
+
+    ``load_native`` and ``load_convert`` split ``load_bam``. They are written
+    beside it and are not added into ``total``.
+    """
     stages = {key: float(prog.timings.get(key, 0.0)) for key in _STAGE_KEYS}
-    payload = {key: round(stages[key], 6) for key in _STAGE_KEYS}
+    payload: dict[str, float | int | str] = {}
+    for key in _STAGE_KEYS:
+        payload[key] = round(stages[key], 6)
+        if key == "load_bam":
+            for split in ("load_native", "load_convert"):
+                payload[split] = round(float(prog.timings.get(split, 0.0)), 6)
     payload["total"] = round(sum(stages.values()), 6)
     payload["threads"] = int(cfg.threads)
     payload["chrom"] = chrom or ""

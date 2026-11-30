@@ -334,6 +334,37 @@ def largest_cliques(
     return cliques, not ok
 
 
+def fully_compatible(members: list[Drp], max_distance: float, ins_slop: int = 20) -> bool:
+    """True when every pair in ``members`` is ``compatible``.
+
+    For one non-Ins type and m ≥ 2 this is three comparisons:
+    ``max(a) - min(a) ≤ d``, ``max(b) - min(b) ≤ d``, and ``max(a) < min(b)``.
+    Insertions, and any set that mixes types, stay on the pairwise loop.
+    """
+    n = len(members)
+    if n < 2:
+        return True
+    kind = members[0].type
+    if kind == "Ins" or any(p.type != kind for p in members):
+        return all(
+            compatible(members[i], members[j], max_distance, ins_slop)
+            for i in range(n)
+            for j in range(i + 1, n)
+        )
+    a_max = a_min = members[0].a
+    b_max = b_min = members[0].b
+    for p in members[1:]:
+        if p.a > a_max:
+            a_max = p.a
+        elif p.a < a_min:
+            a_min = p.a
+        if p.b > b_max:
+            b_max = p.b
+        elif p.b < b_min:
+            b_min = p.b
+    return (a_max - a_min) <= max_distance and (b_max - b_min) <= max_distance and a_max < b_min
+
+
 def cluster_drps(
     pairs: list[Drp],
     max_distance: float,
@@ -346,34 +377,71 @@ def cluster_drps(
     Components are grown in order of ``a`` so the partition does not depend on
     input order. Logs (as returned strings) when a size cap is hit. Insertion
     clusters are filtered by ``ins_cluster_ok`` (orig:is_ins_cluster_compatible).
+
+    Neighbor scans skip indices already in the component (union-find style
+    skip lists, left and right). New members are still appended backward
+    window first, then forward. ``largest_cliques`` is unchanged.
     """
     ordered = sorted(pairs, key=lambda d: (d.a, d.b, d.insert, d.index))
     logs: list[str] = []
     n = len(ordered)
     seen = [False] * n
+    # right_next[i] / left_next[i] walk toward the next index that may still
+    # be unseen. Path compression makes each seen index O(1) amortized.
+    right_next = list(range(1, n + 1))
+    left_next = list(range(-1, n - 1))
     clusters: list[list[Drp]] = []
+
+    def find_right(start: int) -> int:
+        """Smallest index ≥ ``start`` that is not seen, or ``n``."""
+        if start >= n or not seen[start]:
+            return n if start >= n else start
+        j = start
+        while j < n and seen[j]:
+            j = right_next[j]
+        k = start
+        while k != j:
+            nxt = right_next[k]
+            right_next[k] = j
+            k = nxt
+        return j
+
+    def find_left(start: int) -> int:
+        """Largest index ≤ ``start`` that is not seen, or -1."""
+        if start < 0 or not seen[start]:
+            return -1 if start < 0 else start
+        j = start
+        while j >= 0 and seen[j]:
+            j = left_next[j]
+        k = start
+        while k != j:
+            nxt = left_next[k]
+            left_next[k] = j
+            k = nxt
+        return j
 
     def neighbors(i: int) -> list[int]:
         # Pairs are sorted by ``a``. Compatibility requires |a_i - a_j| ≤ max_distance,
-        # so only that window can match.
+        # so only that window can match. Already-seen indices are skipped; the
+        # unseen ones still come out backward, then forward.
         out: list[int] = []
         ai = ordered[i].a
-        j = i - 1
+        j = find_left(i - 1)
         while j >= 0 and not (ai - ordered[j].a > max_distance):
             if compatible(ordered[i], ordered[j], max_distance, ins_slop):
                 out.append(j)
-            j -= 1
-        j = i + 1
+            j = find_left(j - 1)
+        j = find_right(i + 1)
         while j < n and not (ordered[j].a - ai > max_distance):
             if compatible(ordered[i], ordered[j], max_distance, ins_slop):
                 out.append(j)
-            j += 1
+            j = find_right(j + 1)
         return out
 
     for i in range(n):
         if seen[i]:
             continue
-        # BFS component.
+        # BFS component. Stack order matches the old scan (DFS via list.pop).
         stack = [i]
         seen[i] = True
         comp = [i]
@@ -388,11 +456,7 @@ def cluster_drps(
         if len(members) < 2:
             continue
         if len(members) > max_cluster_size:
-            fully = all(
-                compatible(members[a], members[b], max_distance, ins_slop)
-                for a in range(len(members))
-                for b in range(a + 1, len(members))
-            )
+            fully = fully_compatible(members, max_distance, ins_slop)
             logs.append(f"component size {len(members)} exceeded cap {max_cluster_size}")
             if fully:
                 clusters.append(sorted(members, key=lambda d: d.index))

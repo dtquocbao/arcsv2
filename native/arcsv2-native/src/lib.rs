@@ -75,6 +75,7 @@ fn load_result_to_py(py: Python<'_>, mut result: LoadResult) -> PyResult<PyObjec
     out.set_item("chrom_end", result.chrom_end)?;
     out.set_item("n_aln", result.n_aln)?;
     out.set_item("n_insert_stat", result.n_insert_stat)?;
+    out.set_item("peak_pending", result.peak_pending)?;
 
     // M4: columnar takes (no per-take PyDict). Parallel string lists + arrays.
     let takes_rust = std::mem::take(&mut result.takes);

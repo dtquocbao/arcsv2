@@ -7,10 +7,13 @@
 //! shard the chrom into rayon region fetches: that drops unmapped mates and
 //! changes hanging pairs. Threads may parse a decoded batch in order
 //! (`record_to_compact` only); the mate map is still filled sequentially.
+//! Pending mates are a `HashMap` plus an arrival sequence, so removal is O(1).
+//! Leftovers are sorted by that sequence in `finish_pending`, which is the
+//! insertion order the old `IndexMap` + `shift_remove` produced.
 
 use crate::hashutil::{lib_id, qhash};
-use indexmap::IndexMap;
 use rust_htslib::bam::{self, record::Cigar, Read};
+use std::collections::HashMap;
 use std::path::Path;
 
 pub const FLAG_UNMAPPED: u16 = 0x4;
@@ -114,6 +117,8 @@ pub struct LoadResult {
     pub chrom_end: i64,
     pub n_aln: u64,
     pub n_insert_stat: u64,
+    /// High-water mark of the pending-mate map (after each insert).
+    pub peak_pending: u64,
 }
 
 fn cigar_string(rec: &bam::Record) -> String {
@@ -486,12 +491,12 @@ impl<'a> Emitter<'a> {
         self.emit_pair(a, b);
     }
 
-    fn finish_pending(&mut self, pending: IndexMap<String, CompactRead>) {
-        // IndexMap preserves insertion order like Python 3.7+ dict.
-        // The qname lives in the map key while the mate is pending.
+    fn finish_pending(&mut self, leftovers: Vec<CompactRead>) {
+        // `leftovers` is sorted by arrival sequence: the same order IndexMap
+        // yielded after shift_remove (relative insertion order of what remains).
+        // The qname was restored from the map key before this call.
         let fetched = self.fetched();
-        for (qn, mut read) in pending {
-            read.qname = qn;
+        for read in leftovers {
             if !on_target(&read, self.chrom, self.start, self.end) {
                 continue;
             }
@@ -659,16 +664,77 @@ fn record_to_compact(
     })
 }
 
+/// One read waiting for its mate. `seq` is the insertion order.
+struct PendingRead {
+    seq: u64,
+    read: CompactRead,
+}
+
+/// O(1) mate map. `into_ordered` restores IndexMap insertion order of what is left.
+struct PendingMates {
+    map: HashMap<String, PendingRead>,
+    next_seq: u64,
+    peak: usize,
+}
+
+impl PendingMates {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            next_seq: 0,
+            peak: 0,
+        }
+    }
+
+    /// Insert a qname that is not already pending.
+    ///
+    /// If the key is already present, keep its arrival sequence and replace the
+    /// read. That matches `IndexMap::insert`, which updates the value in place.
+    /// The loader only calls this for absent keys.
+    fn insert(&mut self, qname: String, read: CompactRead) {
+        if let Some(existing) = self.map.get_mut(&qname) {
+            existing.read = read;
+            return;
+        }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.map.insert(qname, PendingRead { seq, read });
+        self.peak = self.peak.max(self.map.len());
+    }
+
+    /// Remove by qname and put the map key back on the read. O(1).
+    fn take(&mut self, qname: &str) -> Option<CompactRead> {
+        let (key, pending) = self.map.remove_entry(qname)?;
+        let mut read = pending.read;
+        read.qname = key;
+        Some(read)
+    }
+
+    /// Leftovers in arrival order (IndexMap iteration after shift-removes).
+    fn into_ordered(self) -> Vec<CompactRead> {
+        let mut items: Vec<(u64, CompactRead)> = self
+            .map
+            .into_iter()
+            .map(|(qn, pending)| {
+                let mut read = pending.read;
+                read.qname = qn;
+                (pending.seq, read)
+            })
+            .collect();
+        items.sort_by_key(|(seq, _)| *seq);
+        items.into_iter().map(|(_, read)| read).collect()
+    }
+}
+
 fn merge_compact(
     emitter: &mut Emitter<'_>,
-    pending: &mut IndexMap<String, CompactRead>,
+    pending: &mut PendingMates,
     mut compact: CompactRead,
     n_aln: &mut u64,
 ) {
     emitter.note_read(&compact);
     *n_aln += 1;
-    if let Some((key, mut earlier)) = pending.shift_remove_entry(compact.qname.as_str()) {
-        earlier.qname = key;
+    if let Some(earlier) = pending.take(compact.qname.as_str()) {
         emitter.emit_joined(earlier, compact);
     } else {
         let qn = std::mem::take(&mut compact.qname);
@@ -679,7 +745,7 @@ fn merge_compact(
 fn ingest_batch(
     batch: &mut Vec<bam::Record>,
     emitter: &mut Emitter<'_>,
-    pending: &mut IndexMap<String, CompactRead>,
+    pending: &mut PendingMates,
     names: &[String],
     fetched: &str,
     max_nm: Option<i64>,
@@ -765,7 +831,7 @@ pub fn load_bam_region(
 
     let fetched = chrom.unwrap_or("");
     let mut emitter = Emitter::new(cfg, chrom, start, end);
-    let mut pending: IndexMap<String, CompactRead> = IndexMap::new();
+    let mut pending = PendingMates::new();
     let mut n_aln = 0u64;
     let mut batch: Vec<bam::Record> = Vec::with_capacity(PARSE_CHUNK);
     for result in reader.records() {
@@ -795,7 +861,8 @@ pub fn load_bam_region(
             &mut n_aln,
         );
     }
-    emitter.finish_pending(pending);
+    let peak_pending = pending.peak as u64;
+    emitter.finish_pending(pending.into_ordered());
     let mut result = LoadResult {
         pairs: emitter.pairs,
         takes: emitter.takes,
@@ -803,6 +870,7 @@ pub fn load_bam_region(
         chrom_end: emitter.chrom_end,
         n_aln,
         n_insert_stat: emitter.n_insert_stat,
+        peak_pending,
     };
     if result.chrom_name.is_empty() {
         result.chrom_name = chrom.unwrap_or("").to_string();
@@ -812,7 +880,9 @@ pub fn load_bam_region(
 
 #[cfg(test)]
 mod tests {
-    use super::{rg_text, rname_text, CompactRead, RNAME_FETCHED, RNAME_OTHER, RNAME_STAR};
+    use super::{
+        rg_text, rname_text, CompactRead, PendingMates, RNAME_FETCHED, RNAME_OTHER, RNAME_STAR,
+    };
 
     fn bare(kind: u8, rname: &str, rg: Option<&str>) -> CompactRead {
         CompactRead {
@@ -846,5 +916,46 @@ mod tests {
         assert_eq!(rname_text(&other, "chr1"), "chr2");
         assert_eq!(rg_text(&fetched), "lib1");
         assert_eq!(rg_text(&other), "lane");
+    }
+
+    /// HashMap removal plus an arrival sort matches IndexMap shift_remove order.
+    ///
+    /// Survivors stay in the order they were inserted. A later insert lands after
+    /// every earlier survivor, including ones that arrived before a removed key.
+    #[test]
+    fn pending_finish_order_matches_indexmap_insertion_order() {
+        let mut pending = PendingMates::new();
+        let mut inserted: Vec<&str> = Vec::new();
+        for (i, name) in ["a", "b", "c", "d", "e", "f"].iter().enumerate() {
+            let mut read = bare(RNAME_FETCHED, "", None);
+            read.start = i as i64;
+            pending.insert((*name).to_string(), read);
+            inserted.push(*name);
+        }
+        assert_eq!(pending.peak, 6);
+        // shift_remove of these keys leaves c, e, f in that relative order.
+        assert!(pending.take("b").is_some());
+        assert!(pending.take("d").is_some());
+        assert!(pending.take("a").is_some());
+        assert!(pending.take("missing").is_none());
+        let mut read = bare(RNAME_FETCHED, "", None);
+        read.start = 99;
+        pending.insert("g".to_string(), read);
+        inserted.push("g");
+        // Peak stays at the high-water mark, not the size after removals.
+        assert_eq!(pending.peak, 6);
+        let removed = ["a", "b", "d"];
+        let expect: Vec<&str> = inserted
+            .into_iter()
+            .filter(|name| !removed.contains(name))
+            .collect();
+        let leftovers = pending.into_ordered();
+        let got: Vec<&str> = leftovers.iter().map(|read| read.qname.as_str()).collect();
+        assert_eq!(got, expect);
+        assert_eq!(got, vec!["c", "e", "f", "g"]);
+        assert_eq!(
+            leftovers.iter().map(|read| read.start).collect::<Vec<_>>(),
+            vec![2, 4, 5, 99]
+        );
     }
 }
