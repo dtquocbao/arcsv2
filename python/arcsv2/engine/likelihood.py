@@ -31,6 +31,68 @@ from arcsv2.engine.normalizer import (
 )
 
 
+class _ReadRow:
+    """One read's likelihood fields, copied once per locus.
+
+    Attribute names and Python types match ``EdgeRead`` / ``EdgeReadView``.
+    ``u`` and ``v`` are the edge endpoints, so later paths do not rebuild a view.
+    """
+
+    __slots__ = (
+        "offset",
+        "lib_id",
+        "pmapped",
+        "hanging",
+        "distant",
+        "mate_len",
+        "adj1",
+        "adj2",
+        "u",
+        "v",
+    )
+
+    def __init__(
+        self,
+        offset: int,
+        lib_id: int,
+        pmapped: float,
+        hanging: bool,
+        distant: bool,
+        mate_len: int,
+        adj1: tuple[int, ...] | None,
+        adj2: tuple[int, ...] | None,
+        u: int,
+        v: int,
+    ) -> None:
+        self.offset = offset
+        self.lib_id = lib_id
+        self.pmapped = pmapped
+        self.hanging = hanging
+        self.distant = distant
+        self.mate_len = mate_len
+        self.adj1 = adj1
+        self.adj2 = adj2
+        self.u = u
+        self.v = v
+
+    @classmethod
+    def from_view(cls, edge: Edge, read: EdgeRead) -> "_ReadRow":
+        adj1 = read.adj1
+        adj2 = read.adj2
+        return cls(
+            offset=int(read.offset),
+            lib_id=int(read.lib_id),
+            pmapped=float(read.pmapped),
+            hanging=bool(read.hanging),
+            distant=bool(read.distant),
+            mate_len=int(read.mate_len),
+            adj1=None if adj1 is None else tuple(adj1),
+            adj2=None if adj2 is None else tuple(adj2),
+            u=edge.u,
+            v=edge.v,
+        )
+
+
 def haplotype_length(path: tuple[int, ...], graph: Graph) -> int:
     total = 0
     for node in path[0::2]:
@@ -84,7 +146,7 @@ def _path_has_insertion(path: tuple[int, ...], blocks: list[HapBlock]) -> bool:
 
 
 def _hanging_probability(
-    edge: Edge,
+    edge: Edge | None,
     read: EdgeRead,
     path: tuple[int, ...],
     blocks: list[HapBlock],
@@ -92,6 +154,8 @@ def _hanging_probability(
     *,
     path_has_ins: bool | None = None,
     overlap_cache: dict[int, object] | None = None,
+    u: int | None = None,
+    v: int | None = None,
 ) -> float:
     """One hanging read. Unmapped mates use class_probs[1]; distant mates use class_probs[3].
 
@@ -123,7 +187,9 @@ def _hanging_probability(
         intervals, _, _ = get_insertion_overlap_positions(path, blocks, rlen)
         if overlap_cache is not None:
             overlap_cache[rlen] = intervals
-    anchored = edge.v if edge.v % 2 == 1 else edge.u
+    eu = (edge.u if edge is not None else 0) if u is None else u
+    ev = (edge.v if edge is not None else 0) if v is None else v
+    anchored = ev if ev % 2 == 1 else eu
     which = [i for i, node in enumerate(path) if node == anchored]
     if not which or not list(intervals):
         return base
@@ -160,8 +226,12 @@ def score_path(
     libs: list[LibraryModel],
     read_index: list[tuple[Edge, int]],
     hap: list[HapBlock] | None = None,
+    rows: list[_ReadRow] | None = None,
 ) -> ScoredPath:
-    """``read_index`` lists ``(edge, read_offset_in_edge.reads)`` in a fixed order."""
+    """``read_index`` lists ``(edge, read_offset_in_edge.reads)`` in a fixed order.
+
+    ``rows``, when passed, is that same order with fields already copied.
+    """
     length = haplotype_length(path, graph)
     if hap is None:
         hap = _hap_blocks(graph.blocks)
@@ -183,8 +253,11 @@ def score_path(
     # Insertion-overlap intervals depend only on path + read length.
     overlap_cache: dict[int, object] = {}
     read_p: list[float] = []
-    for edge, ridx in read_index:
-        read = edge.reads[ridx]
+    if rows is None:
+        stream = ((edge.u, edge.v, edge.reads[ridx]) for edge, ridx in read_index)
+    else:
+        stream = ((row.u, row.v, row) for row in rows)
+    for u, v, read in stream:
         lib = libs[min(read.lib_id, len(libs) - 1)]
         if read.hanging:
             if not path_has_ins:
@@ -194,25 +267,27 @@ def score_path(
                 )
                 continue
             rlen = read.mate_len if read.mate_len > 0 else lib.read_len_long
-            key_h = (edge.u, edge.v, read.offset, rlen, read.distant, read.lib_id)
+            key_h = (u, v, read.offset, rlen, read.distant, read.lib_id)
             prob = hang_cache.get(key_h)
             if prob is None:
                 prob = _hanging_probability(
-                    edge,
+                    None,
                     read,
                     path,
                     hap,
                     lib,
                     path_has_ins=True,
                     overlap_cache=overlap_cache,
+                    u=u,
+                    v=v,
                 )
                 hang_cache[key_h] = prob
             read_p.append(prob)
             continue
-        key = (edge.u, edge.v, read.adj1, read.adj2)
+        key = (u, v, read.adj1, read.adj2)
         dists = dist_cache.get(key)
         if dists is None:
-            dists = layout.placement_distances(edge.u, edge.v, read.adj1, read.adj2)
+            dists = layout.placement_distances(u, v, read.adj1, read.adj2)
             dist_cache[key] = dists
         total = 0.0
         pmf = lib.pmf
@@ -400,6 +475,7 @@ def genotype_locus(
     pi: float,
     top_k: int = 50,
     allele_fractions: tuple[float, ...] = (0.5,),
+    hap: list[HapBlock] | None = None,
 ) -> GenotypeCall | None:
     """Top-50 diploid search (§4.7). Returns None when no read is informative."""
     if ref not in paths:
@@ -414,19 +490,30 @@ def genotype_locus(
     # Reads whose blocks both sit in the locus. A read outside the locus is
     # omitted; scoring it as 0 would still change the -n log G term.
     locus_blocks = {node // 2 for node in ref}
+    # Edge keys are unique, so sorting the locus subset matches sorting the
+    # whole graph and then dropping the other edges.
+    locus_edges = [
+        edge
+        for edge in graph.edges.values()
+        if edge.u // 2 in locus_blocks and edge.v // 2 in locus_blocks
+    ]
     read_index: list[tuple[Edge, int]] = []
-    for edge in sorted(graph.edges.values(), key=lambda e: e.key()):
-        if edge.u // 2 not in locus_blocks or edge.v // 2 not in locus_blocks:
-            continue
-        for i in range(len(edge.reads)):
-            if not edge.reads[i].in_likelihood:
+    rows: list[_ReadRow] = []
+    for edge in sorted(locus_edges, key=lambda e: e.key()):
+        reads = edge.reads
+        for i in range(len(reads)):
+            read = reads[i]
+            if not read.in_likelihood:
                 continue
             read_index.append((edge, i))
+            rows.append(_ReadRow.from_view(edge, read))
     if not read_index:
         return None
-    # HapBlock list is path-independent; build once for all score_path calls.
-    hap = _hap_blocks(graph.blocks)
-    scored = {path: score_path(path, graph, libs, read_index, hap=hap) for path in uniq}
+    if hap is None:
+        hap = _hap_blocks(graph.blocks)
+    scored = {
+        path: score_path(path, graph, libs, read_index, hap=hap, rows=rows) for path in uniq
+    }
     ref_s = scored[ref]
     n_locus = len(read_index)
 

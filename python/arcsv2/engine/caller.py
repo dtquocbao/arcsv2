@@ -47,6 +47,8 @@ from arcsv2.engine.graph import (
 )
 from arcsv2.engine.library import LibraryModel, fit_library, pi_robust, pool_inserts
 from arcsv2.engine.likelihood import (
+    _hap_blocks,
+    _ReadRow,
     genotype_locus,
     log_diploid,
     log_haploid,
@@ -1373,6 +1375,8 @@ def _row_for_genotype(
 # an initializer that pickles the graph once per worker.
 _GENO_GRAPH: Graph | None = None
 _GENO_BY_BLOCK: dict[int, list] | None = None
+_GENO_INS_EDGES: list | None = None
+_GENO_HAP: list | None = None
 _GENO_CHROM: str = ""
 _GENO_CFG: CallConfig | None = None
 _GENO_LIBS: list[LibraryModel] | None = None
@@ -1386,10 +1390,14 @@ def _bind_geno_context(
     libs: list[LibraryModel],
     pi: float,
     by_block: dict[int, list] | None = None,
+    hap: list | None = None,
 ) -> None:
-    global _GENO_GRAPH, _GENO_BY_BLOCK, _GENO_CHROM, _GENO_CFG, _GENO_LIBS, _GENO_PI
+    global _GENO_GRAPH, _GENO_BY_BLOCK, _GENO_INS_EDGES, _GENO_HAP
+    global _GENO_CHROM, _GENO_CFG, _GENO_LIBS, _GENO_PI
     _GENO_GRAPH = graph
     _GENO_BY_BLOCK = by_block if by_block is not None else _edges_by_block(graph)
+    _GENO_INS_EDGES = _insertion_block_edges(graph, _GENO_BY_BLOCK)
+    _GENO_HAP = hap if hap is not None else _hap_blocks(graph.blocks)
     _GENO_CHROM = chrom
     _GENO_CFG = cfg
     _GENO_LIBS = libs
@@ -1397,9 +1405,12 @@ def _bind_geno_context(
 
 
 def _clear_geno_context() -> None:
-    global _GENO_GRAPH, _GENO_BY_BLOCK, _GENO_CHROM, _GENO_CFG, _GENO_LIBS, _GENO_PI
+    global _GENO_GRAPH, _GENO_BY_BLOCK, _GENO_INS_EDGES, _GENO_HAP
+    global _GENO_CHROM, _GENO_CFG, _GENO_LIBS, _GENO_PI
     _GENO_GRAPH = None
     _GENO_BY_BLOCK = None
+    _GENO_INS_EDGES = None
+    _GENO_HAP = None
     _GENO_CHROM = ""
     _GENO_CFG = None
     _GENO_LIBS = None
@@ -1419,8 +1430,10 @@ def _geno_worker_init(
 def _evaluate_locus_span(start: int, end: int) -> tuple[list[str], CallRow | None]:
     """Worker entry: locus view from the bound shared graph, then genotype."""
     assert _GENO_GRAPH is not None and _GENO_CFG is not None and _GENO_LIBS is not None
-    view = _locus_view(_GENO_GRAPH, start, end, _GENO_BY_BLOCK)
-    return _evaluate_locus(view, _GENO_CHROM, start, end, _GENO_CFG, _GENO_LIBS, _GENO_PI)
+    view = _locus_view(_GENO_GRAPH, start, end, _GENO_BY_BLOCK, _GENO_INS_EDGES)
+    return _evaluate_locus(
+        view, _GENO_CHROM, start, end, _GENO_CFG, _GENO_LIBS, _GENO_PI, hap=_GENO_HAP
+    )
 
 
 def _evaluate_locus(
@@ -1431,6 +1444,7 @@ def _evaluate_locus(
     cfg: CallConfig,
     libs: list[LibraryModel],
     pi: float,
+    hap: list | None = None,
 ) -> tuple[list[str], CallRow | None]:
     """Genotype one locus. Safe to run in another process."""
     notes: list[str] = []
@@ -1452,6 +1466,7 @@ def _evaluate_locus(
         pi=pi,
         top_k=cfg.top_paths,
         allele_fractions=tuple(cfg.allele_fractions),
+        hap=hap,
     )
     if geno is None:
         return notes, None
@@ -1580,6 +1595,15 @@ def _edges_by_block(graph: Graph) -> dict[int, list]:
     return index
 
 
+def _insertion_block_edges(graph: Graph, by_block: dict[int, list]) -> list:
+    """Edges stored under an insertion block, in ``by_block`` order."""
+    chosen: list = []
+    for block, edges in by_block.items():
+        if block < len(graph.blocks) and graph.blocks[block].is_insertion:
+            chosen.extend(edges)
+    return chosen
+
+
 def _edge_in_locus(graph: Graph, edge, start: int, end: int) -> bool:
     """An edge is needed to genotype ``[start, end]``, including an appended insertion."""
     ends = (edge.u // 2, edge.v // 2)
@@ -1591,22 +1615,29 @@ def _edge_in_locus(graph: Graph, edge, start: int, end: int) -> bool:
     return False
 
 
-def _locus_view(graph: Graph, start: int, end: int, by_block: dict[int, list] | None = None) -> Graph:
+def _locus_view(
+    graph: Graph,
+    start: int,
+    end: int,
+    by_block: dict[int, list] | None = None,
+    ins_edges: list | None = None,
+) -> Graph:
     """Same block indexes, with only the edges this locus genotypes.
 
-    ``by_block`` is built once per chromosome. Workers copy edge shells so
-    concurrent genotype tasks cannot touch shared mutable edge state. CSR
+    ``by_block`` and ``ins_edges`` are built once per chromosome. The view
+    shares the block list (genotype does not append to it). Workers copy edge
+    shells so concurrent tasks cannot touch shared mutable edge state. CSR
     read columns stay shared read-only (M4); only the Edge shell is private.
     """
-    view = Graph(list(graph.blocks), edge_reads=graph.edge_reads)
+    view = Graph(graph.blocks, edge_reads=graph.edge_reads)
     index = by_block if by_block is not None else _edges_by_block(graph)
+    if ins_edges is None:
+        ins_edges = _insertion_block_edges(graph, index)
     seen: set[tuple[int, int]] = set()
     chosen = []
     for block in range(start, end + 1):
         chosen.extend(index.get(block, ()))
-    for block, edges in index.items():
-        if block < len(graph.blocks) and graph.blocks[block].is_insertion:
-            chosen.extend(edges)
+    chosen.extend(ins_edges)
     for edge in chosen:
         key = edge.key()
         if key in seen or not _edge_in_locus(graph, edge, start, end):
@@ -1882,8 +1913,10 @@ def _score_one_insertion(
     ref_blocks, test_blocks, _new_local, ref_path, test_path, local_reads = (
         _insertion_test_window(graph, first, last, after, reads)
     )
+    # Adj is remapped once per site, not per tested size.
+    rows = [_ReadRow.from_view(edge, edge.reads[ridx]) for edge, ridx in local_reads]
     # Ref path must not see the novel insertion block (hanging-read branch).
-    ref_scored = score_path(ref_path, Graph(ref_blocks), libs, local_reads)
+    ref_scored = score_path(ref_path, Graph(ref_blocks), libs, local_reads, rows=rows)
     ref_ll = log_haploid(ref_scored, pi)
     best_ll = ref_ll
     best_size = 0
@@ -1894,7 +1927,7 @@ def _score_one_insertion(
     ins_block = test_blocks[-1]
     for size in sizes:
         ins_block.insertion_len = size
-        test_scored = score_path(test_path, temp, libs, local_reads)
+        test_scored = score_path(test_path, temp, libs, local_reads, rows=rows)
         hom = log_haploid(test_scored, pi)
         het = log_diploid(ref_scored, test_scored, pi, 0.5)
         score_cache[size] = (hom, het)
@@ -2343,6 +2376,8 @@ def call_evidence(
     if progress is not None:
         progress.stage("genotype", f"{len(pending)} loci (of {len(merged)} merged)")
     workers = cfg.threads if cfg.threads > 1 and len(pending) > 1 else 1
+    # Blocks are final after insertions. One HapBlock list for every locus.
+    hap = _hap_blocks(graph.blocks)
     if workers == 1:
         evaluated = []
         for i, (start, end) in enumerate(pending):
@@ -2351,22 +2386,21 @@ def call_evidence(
                     "genotype",
                     f"locus {i + 1}/{len(pending)} blocks {start}-{end}",
                 )
-            evaluated.append(_evaluate_locus(graph, chrom, start, end, cfg, libs, pi))
+            evaluated.append(_evaluate_locus(graph, chrom, start, end, cfg, libs, pi, hap=hap))
     else:
-        import multiprocessing as mp
-        from concurrent.futures import ProcessPoolExecutor, as_completed
-
         # Fork inherits the bound graph (no per-locus pickle). Spawn pickles once
         # per worker via initializer. Workers build a locus view in-process.
         # M3: collect after releasing pairs so children CoW a leaner heap.
         import gc
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor, as_completed
 
         gc.collect()
         start_methods = mp.get_all_start_methods()
         use_fork = "fork" in start_methods
         ctx = mp.get_context("fork" if use_fork else "spawn")
         by_block = _edges_by_block(graph)
-        _bind_geno_context(graph, chrom, cfg, libs, pi, by_block=by_block)
+        _bind_geno_context(graph, chrom, cfg, libs, pi, by_block=by_block, hap=hap)
         initargs = () if use_fork else (graph, chrom, cfg, libs, pi)
         initializer = None if use_fork else _geno_worker_init
         in_flight_cap = max(workers * 2, workers + 1)
