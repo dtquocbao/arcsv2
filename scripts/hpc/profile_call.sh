@@ -28,7 +28,8 @@ PYENV=""
 [[ -n "${PROF_PYTHONPATH:-}" ]] && PYENV="env PYTHONPATH=${PROF_PYTHONPATH}"
 
 report() {
-  local chrom="$1" prof="${OUT}/${chrom}.prof"
+  local chrom="$1" 
+  local prof="${OUT}/${chrom}.prof"
   [[ -s "${prof}" ]] || { echo "no profile yet: ${prof}" >&2; exit 1; }
   singularity exec -B /scratch "${SIF}" python - "${prof}" <<'PY' | tee "${OUT}/${chrom}.prof.txt"
 import pstats, sys
