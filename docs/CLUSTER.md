@@ -7,17 +7,22 @@ image from GHCR** (required on Texas A&M Grace: no image builds there).
 as a fallback alias on sites that provide it. On Grace the binary is
 `/usr/bin/singularity` (no `apptainer`).
 
-Frozen caller image: **`arcsv2:ml0`** at git tag **`caller-v1.6.1`**.
-
 | Tag on GHCR | Meaning |
 |:--|:--|
-| `ghcr.io/dtquocbao/arcsv2:1.6.1` | Frozen caller-v1.6.1 (use this) |
-| `ghcr.io/dtquocbao/arcsv2:ml0` | Same digest, convenience tag |
-| `ghcr.io/dtquocbao/arcsv2:latest-dev` | Same freeze for now; may move later |
+| `ghcr.io/dtquocbao/arcsv2:1.7.3` | Current default (`pull_sif.sh`, `run_label.sh`). Same calls as 1.6.1, about 5× cheaper on Grace |
+| `ghcr.io/dtquocbao/arcsv2:1.7.4` | Adds the genotype speed-ups; being validated |
+| `ghcr.io/dtquocbao/arcsv2:1.7.0`–`1.7.2` | Earlier performance images |
+| `ghcr.io/dtquocbao/arcsv2:1.6.1` | Frozen caller-v1.6.1 (git tag `caller-v1.6.1`), the golden baseline |
 
-Publish from a laptop (once): `bash scripts/publish_ghcr.sh` or
-`.\scripts\publish_ghcr.ps1` (needs Docker + GHCR token). Make the package
-**Public** so cluster pulls need no GitHub token.
+Every 1.7.x image produces byte-identical `arcsv_out.tab`, `merged.tab` and
+`labeled.tsv` to 1.6.1 on the benchmark genomes.
+
+Publish from a laptop: `docker build -t arcsv2:ml0 .`, then
+`$env:VERSION_TAG="1.7.x"; .\scripts\publish_ghcr.ps1` (or
+`VERSION_TAG=1.7.x bash scripts/publish_ghcr.sh`). The package is private:
+pull with a token (`GHCR_TOKEN`, or `SINGULARITY_DOCKER_USERNAME` /
+`SINGULARITY_DOCKER_PASSWORD`; see `docs/CLUSTER_TAMU.md`). Making it
+**Public** would remove the token step.
 
 ## Texas A&M Grace (verified 2026-10-16)
 
@@ -46,9 +51,9 @@ module load WebProxy
 export SINGULARITY_CACHEDIR=$TMPDIR/.singularity
 mkdir -p "$SINGULARITY_CACHEDIR" $SCRATCH/arcsv2/sif
 cd $SCRATCH/arcsv2/sif
-singularity pull arcsv2_1.6.1.sif docker://ghcr.io/dtquocbao/arcsv2:1.6.1
-singularity exec arcsv2_1.6.1.sif arcsv2 --version
-singularity exec arcsv2_1.6.1.sif python -c "import arcsv2_native; print(\"native ok\")"
+singularity pull arcsv2_1.7.3.sif docker://ghcr.io/dtquocbao/arcsv2:1.7.3
+singularity exec arcsv2_1.7.3.sif arcsv2 --version
+singularity exec arcsv2_1.7.3.sif python -c "import arcsv2_native; print(\"native ok\")"
 '
 ```
 
@@ -62,7 +67,7 @@ sbatch -D $SCRATCH/arcsv2/logs /path/to/arcsv2/scripts/hpc/pull_sif.sbatch
 Light re-check later (login node OK):
 
 ```bash
-export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.6.1.sif
+export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.3.sif
 bash /path/to/arcsv2/scripts/hpc/smoke_sif.sh
 ```
 
@@ -85,7 +90,7 @@ Or skip building and `singularity pull` the GHCR tag as above.
 Smoke-test:
 
 ```bash
-singularity exec arcsv2_1.6.1.sif arcsv2 --version
+singularity exec arcsv2_1.7.3.sif arcsv2 --version
 ```
 
 ## 2. Data layout on the cluster
@@ -118,7 +123,7 @@ files. Use Aspera when you have a key. Otherwise `samtools view` after
 srun -A 132702112504 -p short -c 4 --mem=16G -t 04:00:00 --pty bash
 module load WebProxy
 export http_proxy=http://10.73.132.63:8080 https_proxy=http://10.73.132.63:8080
-export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.6.1.sif
+export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.3.sif
 DEST=$SCRATCH/arcsv2/data/samples/HG01884/reads
 mkdir -p "$DEST"
 singularity exec "$ARCSV2_SIF" samtools view -C \
@@ -155,7 +160,7 @@ You should see jobs with `--mem`, `--cpus-per-task`, and `--time` derived from
 ## 4. Submit whole-genome labeling
 
 ```bash
-export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.6.1.sif
+export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.3.sif
 # Snakemake 8 may say "apptainer"; point it at Grace's singularity binary:
 export APPTAINER_CMD="${APPTAINER_CMD:-singularity}"
 export SINGULARITY_CMD="${SINGULARITY_CMD:-singularity}"
@@ -203,7 +208,7 @@ Status table: `…/results/batch1/batch_status.tsv` (see U4).
 ## 6. Checklist for new lab members
 
 1. Module load / PATH: `snakemake`, `sbatch`, **`singularity`**.
-2. Pull `arcsv2_1.6.1.sif` from GHCR **on a compute node** with `WebProxy` (Grace).
+2. Pull `arcsv2_1.7.3.sif` from GHCR **on a compute node** with `WebProxy` (Grace).
 3. Fill `label.yaml` (`reference`, `gaps`, `cram` dict, `samples`, `chroms`).
 4. Run `scripts/cluster_dryrun.sh` or `snakemake -n` with your config.
 5. Submit with `--jobs` capped to your fair-share; keep mem/cores ≤ ~7.5 GB/core on Grace to avoid extra SU charges.
@@ -213,19 +218,21 @@ Status table: `…/results/batch1/batch_status.tsv` (see U4).
 
 | Rule | Memory | Time |
 |:--|:--|:--|
-| `call` | `max(4000, ceil(chrom_Mb × 30.68 × 1.2))` MiB, times `attempt` | `max(60, ceil(chrom_Mb × 0.5))` min, times `attempt` (chr1 ≈ 125 min) |
+| `call` | `call_mem_mb` if set (Grace: 15000), else `max(4000, ceil(chrom_Mb × 30.68 × 1.2))` MiB; times `attempt` | `max(60, ceil(chrom_Mb × 0.5))` min, times `attempt` (chr1 ≈ 125 min) |
 | `label` | `label_mem_mb` from config (default 32000), times `attempt` | `label_runtime_min` (default 480 min), times `attempt` |
 | `index_haps` | 16000 MiB, times `attempt` | `index_runtime_min` (default 360 min), times `attempt` |
 
-`attempt` starts at 1. A retry doubles runtime and memory, then triples them. `_cap` then clips runtime to the Grace partition: `short` 120 min (`merge`, `dataset`; bases 30 min), `medium` 1440 min (every other rule), `long` 10080 min. Grace bills `max(cores, mem/7.5 GB)`. `workflows/config/label.grace.example.yaml` sets `label_mem_mb: 30000` and 4 threads so a label job is not charged for extra cores. Laptop defaults stay in `label.yaml`.
+`attempt` starts at 1. A retry doubles runtime and memory, then triples them. `_cap` then clips runtime to the Grace partition: `short` 120 min (`merge`, `dataset`; bases 30 min), `medium` 1440 min (every other rule), `long` 10080 min. Grace bills `max(cores, mem/7.5 GB)`. `workflows/config/label.grace.example.yaml` sets `call_threads: 2` with `call_mem_mb: 15000`, and `label_threads: 4` with `label_mem_mb: 30000`, so memory never costs more than the cores. `label.smk` passes those thread counts to SLURM as `cpus_per_task`. Laptop defaults stay in `label.yaml`.
 
-Tune `mem_mb_per_mb`, `call_min_per_mb`, `label_mem_mb`, and `threads` in the config if jobs OOM or timeout.
+Tune `call_mem_mb`, `call_min_per_mb`, `call_threads`, `label_mem_mb`, and `label_threads` in the config if jobs OOM or time out.
 
 ## 8. Related scripts
 
 | Script | Role |
 |:--|:--|
-| `scripts/publish_ghcr.sh` / `.ps1` | Push `arcsv2:ml0` → GHCR `:1.6.1` / `:latest-dev` / `:ml0` |
+| `scripts/publish_ghcr.sh` / `.ps1` | Push `arcsv2:ml0` → GHCR `:$VERSION_TAG` (default 1.6.1; set it, e.g. 1.7.4) |
+| `scripts/hpc/run_metrics.py` | SU and timing report from Snakemake logs plus sacct |
+| `scripts/hpc/bench_call_threads.sh` | chr20 / chr1 call at 1–8 cores, md5 vs baseline |
 | `scripts/hpc/pull_sif.sh` | Compute-node pull + smoke |
 | `scripts/hpc/pull_sif.sbatch` | Same as `#SBATCH` job |
 | `scripts/hpc/smoke_sif.sh` | Light version/native check |

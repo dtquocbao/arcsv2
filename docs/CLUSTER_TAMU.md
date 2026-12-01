@@ -4,6 +4,47 @@ The copy-paste runbook (pull, golden chr20, one genome, storage, sync) is
 added with the rest of the cluster docs. This file records the controller
 pins that `scripts/hpc/setup_controller.sh` installs.
 
+## Current setup (December 2026)
+
+| | |
+|:--|:--|
+| Image | `ghcr.io/dtquocbao/arcsv2:1.7.3` (default in `pull_sif.sh` and `run_label.sh`). 1.7.4 adds the genotype speed-ups and is being validated. 1.6.1 is the frozen caller-v1 baseline; every 1.7.x image gives byte-identical output to it. |
+| SIF | `$SCRATCH/arcsv2/sif/arcsv2_<tag>.sif`, about 1.6 GB (1.6.1 was 6.7 GB) |
+| Call resources | `call_threads: 2`, `call_mem_mb: 15000` (2 real cores, billed as 2) |
+| Label resources | `label_threads: 4`, `label_mem_mb: 30000` |
+| Cost | about 10 SU per genome on image 1.7.3 (53 SU at the start of ML2) |
+
+`label.smk` turns `call_threads` / `label_threads` into SLURM `cpus_per_task`.
+Snakemake 8.30's SLURM plugin does not do this for `threads`, which is why the
+ML2 call jobs all ran on 1 CPU. Start a config from
+`workflows/config/label.grace.example.yaml`.
+
+Pull a new image (the GHCR package is private; the token stays in the
+environment of one job and is not written to disk):
+
+```bash
+cd $SCRATCH/arcsv2/repo
+read -s T   # paste a GitHub token with read:packages
+/usr/bin/sbatch --export=ALL,ARCSV2_GHCR=ghcr.io/dtquocbao/arcsv2:1.7.3,ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.3.sif,SINGULARITY_DOCKER_USERNAME=dtquocbao,SINGULARITY_DOCKER_PASSWORD=$T scripts/hpc/pull_sif.sbatch
+unset T
+tail -5 $(ls -t arcsv2-pull-*.out | head -1)   # ends with "native ok" and "H1 pull OK"
+```
+
+Run and measure:
+
+```bash
+bash scripts/hpc/run_label.sh workflows/config/<your-label.yaml>
+python3 scripts/hpc/run_metrics.py --title "<name>" --out export/perf/<name> .snakemake/log/<start>.snakemake.log
+```
+
+`run_metrics.py` writes `report.md` and `jobs.tsv` (SU, per-rule and
+per-chromosome time and memory, per-genome wall, queue wait). The benchmark
+and profiling scripts and the results so far are in the README section
+"Label workflow performance on Grace".
+
+Scratch: each genome's region BAMs take about 37 GB until its `merge`
+finishes. `run_label.sh` refuses to start with under 150 GB free.
+
 ## Controller environment
 
 Create it on `$SCRATCH`, never in `$HOME` (10k-file quota). Run the installer
@@ -61,9 +102,10 @@ BAMs and CRAM (H5). Delete each `.mmi` after `label`.
 
 H3 result on Grace (2026-11-22): fast and full golden PASS (HG01884 280 rows, NA19700 271, dataset 376, precision 0.5904), 14 steps in ~25 min.
 
-## Hand-off: H1, then H3, then H4
+## Hand-off: H1, then H3, then H4 (done 2026-11-22)
 
-Run these on Grace. Clone the pushed `master` (do not check out only the tag):
+This is the first Grace bring-up, kept as the record. It used image 1.6.1;
+use the current image and settings above for new work. Run these on Grace. Clone the pushed `master` (do not check out only the tag):
 
 ```bash
 git clone https://github.com/dtquocbao/arcsv2.git $SCRATCH/arcsv2/repo
@@ -77,7 +119,8 @@ runs (`git rev-parse HEAD` and `git describe --always --dirty`) in
 `$SCRATCH/arcsv2/logs/run_manifest.<timestamp>.txt`. Do not remap paths to
 `/data`. Singularity on Grace binds `/scratch`.
 
-`scripts/hpc/pull_sif.sh` pulls `ghcr.io/dtquocbao/arcsv2:1.6.1`. An anonymous
+`scripts/hpc/pull_sif.sh` pulls `ghcr.io/dtquocbao/arcsv2:1.7.3` by default (1.6.1 at
+the time of this hand-off). An anonymous
 pull returns 403 while the package is private. Export `GHCR_TOKEN` in the
 job (the script passes it to Singularity and does not write it down). If the
 pull still fails, stop and paste the error with the token redacted. Do not
@@ -160,7 +203,7 @@ point `cram:` at the absolute `.cram` paths.
 After the DAG finishes, from the repo:
 
 ```bash
-export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.6.1.sif
+export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.3.sif   # 1.6.1 at hand-off; outputs are identical
 singularity exec -B /scratch "$ARCSV2_SIF" python scripts/check_golden.py --fast \
   --results /scratch/user/dtquocbao/arcsv2/data/results_caller_v1
 singularity exec -B /scratch "$ARCSV2_SIF" python scripts/check_golden.py \
@@ -213,7 +256,9 @@ samples:
 cram:
   HG01884: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3988940/HG01884.final.cram
 sequential: true
-threads: 4
+call_threads: 2
+call_mem_mb: 15000
+call_min_per_mb: 2.0
 label_mem_mb: 30000
 label_threads: 4
 EOF
@@ -233,6 +278,9 @@ bash scripts/hpc/su_report.sh path/to/snakemake.log
 ```
 
 That prints per-rule SU from `sacct`. "SU per genome" is fetch + call + merge.
+`scripts/hpc/run_metrics.py` gives the fuller report (see Current setup).
+The hand-off ran H4 with `threads: 4`, which SLURM still billed as 1 CPU
+per call; the config above uses the current keys.
 
 ### Paste back
 

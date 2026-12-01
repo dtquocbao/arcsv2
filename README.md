@@ -8,11 +8,12 @@ Paper mode is the default. Every numeric default in `python/arcsv2/config.py` co
 
 - `python/arcsv2/` — CLI, configuration, caller, features, labels, training, VCF, and the results dashboard
 - `core/arcsv-core/` — Rust kernels used by the default `engine=rust` path through `arcsv2_native`
+- `native/arcsv2-native/` — the `arcsv2_native` Python extension: BAM loading, mate pairing, split and soft-clip discovery
 - `tests/` — pytest
 - `scripts/simulate.py` — deterministic paired-end simulator
 - `scripts/simulate_haplotypes.py` — two haplotypes, truth, and reads for label tests
 - `workflows/` — Snakemake label workflow (`label.smk`), call-only `Snakefile`, and SLURM profiles `slurm`, `slurm-grace`, `slurm-faster`
-- `scripts/hpc/` — Grace pull, controller install, launch, and service-unit report
+- `scripts/hpc/` — Grace pull, controller install, launch, service-unit report, and the performance tools (`run_metrics.py`, `perf_bench_pilot.sh`, `perf_throughput.sh`, `bench_call_threads.sh`, `profile_call.sh`)
 - `tests/oracle/` — install and run the original ARC-SV as the parity oracle
 
 The Python engine is the reference implementation of §4. `arcsv2 call` defaults to `engine=rust` via `arcsv2_native`. The Rust crate implements the same kernels and is checked by `cargo test`. SAM input, features, and training run as pure Python on Windows. BAM/CRAM (`pysam`) and haplotype labeling (`mappy`) need the Linux container in `docs/CROSS_PLATFORM.md`.
@@ -73,7 +74,8 @@ for the caller or for labeling: **`docs/CLUSTER_VISION.md`**.
 On Grace the binary is `singularity` (`/usr/bin/singularity`). Snakemake 8
 still calls the deployment method `apptainer`; the profiles point
 `APPTAINER_CMD` and `SINGULARITY_CMD` at `singularity`. Images are not built
-on Grace. Pull `ghcr.io/dtquocbao/arcsv2:1.6.1` on a compute node (account
+on Grace. Pull `ghcr.io/dtquocbao/arcsv2:1.7.3` (the default in `pull_sif.sh` and
+`run_label.sh`; set `ARCSV2_GHCR` / `ARCSV2_SIF` for another tag) on a compute node (account
 `132702112504`, partition `short`). The package is private: export
 `GHCR_TOKEN` in that shell first. `scripts/hpc/pull_sif.sh` passes it to
 Singularity and does not print or save it.
@@ -122,14 +124,14 @@ inside the container.
 still fits on `short`. The workflow default for a call is
 `max(60, ceil(chrom_Mb × 0.5))` minutes (chr1 is 125) and a 4 GB memory floor.
 Laptop `label.yaml` keeps those defaults.
-`workflows/config/label.grace.example.yaml` is the Grace overlay: 4 threads,
-`label_mem_mb: 30000` (billed as 4 cores under `max(cores, memory / 7.5 GB)`),
-`mem_mb_floor: 28000`, and `call_min_per_mb: 2.0`. The H4 whole-genome run
-(HG01884, 2026-11-22) OOM-killed chr9 at the length-scaled 5.1 GB and timed
-out chr3 at 99 minutes (0.5 min/Mb, 1,800 of 7,741 loci genotyped). A 4-thread
-job is already billed for 4 cores up to 30 GB, and walltime is billed as
-used, so the higher floor and the looser limit do not add charge unless a
-retry is killed.
+`workflows/config/label.grace.example.yaml` is the Grace overlay:
+`call_threads: 2` and `call_mem_mb: 15000` (2 cores, 14.6 GB: billed as 2
+cores under `max(cores, memory / 7.5 GB)`; chr1 peaks near 6 GB),
+`call_min_per_mb: 2.0`, and `label_threads: 4` with `label_mem_mb: 30000`.
+`label.smk` passes `call_threads` to SLURM as `cpus_per_task`. Snakemake 8's
+SLURM plugin does not turn `threads` into cores, so before this every call ran
+on 1 CPU while asking for 27 GB, and was billed as 3.6 cores. The old 28 GB
+`mem_mb_floor` is gone.
 
 `run_label.sh` writes `$SCRATCH/arcsv2/logs/run_manifest.<timestamp>.txt`
 with `git describe --always --dirty`, the commit, the SIF sha256, the
@@ -153,6 +155,64 @@ The smoke check fails if `mappy` or `pysam` is missing, if chr1 or chr20 is
 absent, or if the reference cannot be read. The probes are
 chr20:40,000,000–40,001,000 and the same window on chr1, outside the chr20
 centromere. `ml-label` repeats the check before mapping.
+
+### Label workflow performance on Grace
+
+Measured on the 3 pilot genomes (HG01192, HG03195, NA18960) with
+`scripts/hpc/perf_bench_pilot.sh`. Every run's `merged.tab` and
+`labeled.tsv` are byte-identical to the ML2 pilot.
+
+| Run | Change | SU per genome | Slowest call | Wall (3 genomes) |
+|:--|:--|--:|--:|--:|
+| ML2 pilot | 1 CPU, 27 GB per call | 53.0 | 161.5 min | about 3 h 10 min |
+| perf1 | 2 real cores, 15 GB per call | 21.6 | 151.5 min | 2 h 59 min |
+| perf3 (image 1.7.1) | O(1) mate map, O(m) DRP clustering, numpy `fit_libs` | 12.7 | 39.5 min | 1 h 05 min |
+| perf4 (1.7.2) | split and soft-clip discovery in Rust | 10.7 | | 54 min |
+| perf5 (1.7.3) | windowed `merge_microhomology` | **9.9** | 23.9 min | |
+
+Ten test-set genomes in one controller (`perf_throughput.sh`, image 1.7.1)
+took 1 h 47 min, at 12.4 SU per genome, with no failed or retried jobs. The
+same ten took 4.3–7.5 h per batch during ML2. At about 10 SU per genome a
+10,000-genome cohort is about 100k SU; at the ML2 rate it was about 640k.
+
+`arcsv2 call` on HG03195 (`bench_call_threads.sh`, every output md5-identical
+to image 1.6.1). Wall seconds:
+
+| | chr1, 2 cores | chr1, 8 cores | chr20, 2 cores |
+|:--|--:|--:|--:|
+| image 1.6.1 | 2,956 | 1,829 | 597 |
+| image 1.7.3 | 1,631 | 508 | 363 |
+| 1.7.3 + genotype changes (`9e4acef`) | **597** | **287** | **197** |
+
+The genotype changes come from a cProfile of chr1 (`profile_call.sh`):
+per-locus read rows built once instead of per candidate path, one HapBlock
+list per chromosome, and sorting only the locus's own edges. Image 1.7.4
+carries them; its pilot run is pending.
+
+Tools:
+
+- `scripts/hpc/run_metrics.py LOG... --out DIR` — `report.md` and `jobs.tsv`
+  from Snakemake logs plus sacct: SU (Grace rule), per-rule and
+  per-chromosome elapsed and memory, per-genome wall, queue wait, and stage
+  times from `stage_times.json`. Runs on the login node's python3.6.
+- `PERF_TAG=<tag> ARCSV2_SIF=<sif> bash scripts/hpc/perf_bench_pilot.sh submit|report`
+  — the 3-genome pilot, compared with the ML2 pilot for speed, SU and output.
+- `THRU_TAG=<tag> THRU_N=10 bash scripts/hpc/perf_throughput.sh submit|report`
+  — the first N test genomes in one controller.
+- `BENCH_TAG=<tag> [BENCH_PYTHONPATH=$PWD/python] bash scripts/hpc/bench_call_threads.sh`
+  then `--summary` — chr20 and chr1 at 1, 2, 4 and 8 cores, md5 against the
+  baseline. `BENCH_PYTHONPATH` tests Python changes without a new image.
+- `bash scripts/hpc/profile_call.sh chr1` then `--report chr1` — cProfile of
+  one chromosome at 1 core.
+
+Each `call` writes `stage_times.json` beside `arcsv_out.tab`: `load_bam`
+(`load_native` and `load_convert`), `fit_libs`, `discover`, `build_graph`,
+`insertions`, `genotype`, and `total`. The two report scripts pick each run's
+Snakemake log by the start time in its file name, so overlapping runs do not
+mix.
+
+Splitting a chromosome into halves made chr1 2.2× faster but lost 63 of 853
+calls and added 17 (`bench_call_split.sh`), so calls stay whole-chromosome.
 
 ### Chr20 benchmark (original vs ARC-SV2)
 
@@ -257,7 +317,7 @@ arcsv2 ml-train --labels labels.tsv -o model_v1/
 arcsv2 ml-predict --model model_v1 --calls merged.tab -o final.tab
 ```
 
-`--mode paper` sets the §4.12 defaults, including a path cap of 1,000. `-R` supplies chromosome length and `-G` marks assembly gaps. `call` writes `graph_log.txt` beside the table and prints stage progress to stderr (BAM load, discover, build_graph, genotype). The table appends `blocks` (locus intervals, breakpoint gaps left uncovered), `blocks_point` (the same blocks closed at the soft-clip base, or at the interval midpoint when there is no clip), and `bp_point_source` (`clip` or `mid` per internal junction).
+`--mode paper` sets the §4.12 defaults, including a path cap of 1,000. `-R` supplies chromosome length and `-G` marks assembly gaps. `call` writes `graph_log.txt` beside the table and `stage_times.json` (seconds per stage), and prints stage progress to stderr (BAM load, discover, build_graph, genotype). The table appends `blocks` (locus intervals, breakpoint gaps left uncovered), `blocks_point` (the same blocks closed at the soft-clip base, or at the interval midpoint when there is no clip), and `bp_point_source` (`clip` or `mid` per internal junction).
 
 ## Train
 
@@ -277,7 +337,7 @@ On `export/ml0/dataset.tsv` (130,009 labeled rows, 40 samples) the previous trai
 
 ## ML2
 
-120 new genomes (100 `train_add`, 20 frozen `test`) plus the 40 ML-0 samples. `scripts/select_ml2_samples.py` picks them with family exclusion and a superpopulation balance (seed 204178949). Labeling finished with no failed jobs. `export/perf/ml2_baseline/report.md` covers 123 genomes (the 120 plus the 3-genome pilot): 7,669 SU, 63.9 SU per genome, wall 79 h 56 min from first submit to last end. `call` is 95% of the SU. Those call jobs were billed as 1 CPU even though the workflow passes `--threads 4`. `scripts/hpc/bench_call_threads.sh` times chr20 and chr1 at 1, 2, 4, and 8 cores before that resource changes.
+120 new genomes (100 `train_add`, 20 frozen `test`) plus the 40 ML-0 samples. `scripts/select_ml2_samples.py` picks them with family exclusion and a superpopulation balance (seed 204178949). Labeling finished with no failed jobs. `export/perf/ml2_baseline/report.md` covers 123 genomes (the 120 plus the 3-genome pilot): 7,669 SU, 63.9 SU per genome, wall 79 h 56 min from first submit to last end. `call` is 95% of the SU. Those call jobs ran on 1 CPU even though the workflow passed `--threads 4`. The fixes since then are in [Label workflow performance on Grace](#label-workflow-performance-on-grace).
 
 `arcsv2 ml-coverage` writes mean depth inside each call, on its flanks, and the chromosome median, from a BAM or a CRAM URL. It does not rewrite the call table. ML-0 coverage was backfilled from the CRAM URLs (`scripts/hpc/backfill_coverage.sbatch`, array `1-40%4`). A sample whose `coverage.tsv` already exists is skipped. `bedcov` sends regions in chunks of 500 and retries a failed chunk. If the 10x blacklist URL fails, `scripts/fetch_filter_beds.py` falls back to the pinned ENCODE v2 list and records which file was used. ML-0 and ML2 both labeled with an empty blacklist, so `frac_blacklist` was not recomputed.
 
