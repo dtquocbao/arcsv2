@@ -59,7 +59,15 @@ report)
   mkdir -p "${OUT}"
   JOB=$(cat "${ROOT}/logs/${TAG}.jobid")
   START=$(sacct -j "${JOB}" -X -n -o Start | head -1 | tr -d ' ')
-  LOGS=$(find .snakemake/log -name '*.snakemake.log' -newermt "${START}" | sort)
+  # Pick logs by the creation time in their file name (YYYY-MM-DDTHHMMSS...),
+  # between this controller's Start and End. Selecting by mtime (find -newermt)
+  # also caught other controllers' logs that were still being written when
+  # runs overlapped (perf4 + thru1).
+  END=$(sacct -j "${JOB}" -X -n -o End | head -1 | tr -d ' ')
+  [[ "${END}" =~ ^[0-9] ]] || END="9999-12-31T23:59:59"
+  _lo=$(echo "${START}" | tr -d ':'); _hi=$(echo "${END}" | tr -d ':')
+  LOGS=$(ls .snakemake/log/*.snakemake.log 2>/dev/null |
+    awk -v lo="${_lo}" -v hi="${_hi}" '{ n=$0; sub(/.*\//, "", n); t=substr(n, 1, 17); if (t >= lo && t <= hi) print }' | sort)
   echo "controller: $(sacct -j "${JOB}" -X -n -o State,Elapsed | head -1)"
   python3 scripts/hpc/run_metrics.py --title "Throughput ${TAG}: $(wc -l < "${SAMPLES_FILE}") genomes, one controller" \
     --out "${OUT}" ${LOGS} > /dev/null

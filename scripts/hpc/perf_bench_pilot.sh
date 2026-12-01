@@ -50,7 +50,15 @@ report)
   JOB=$(cat "${ROOT}/logs/${TAG}.jobid")
   # Snakemake logs written while the controller ran. The before log is the pilot.
   START=$(sacct -j "${JOB}" -X -n -o Start | head -1 | tr -d ' ')
-  AFTER_LOGS=$(find .snakemake/log -name '*.snakemake.log' -newermt "${START}" | sort)
+  # Pick logs by the creation time in their file name (YYYY-MM-DDTHHMMSS...),
+  # between this controller's Start and End. Selecting by mtime (find -newermt)
+  # also caught other controllers' logs that were still being written when
+  # runs overlapped (perf4 + thru1).
+  END=$(sacct -j "${JOB}" -X -n -o End | head -1 | tr -d ' ')
+  [[ "${END}" =~ ^[0-9] ]] || END="9999-12-31T23:59:59"
+  _lo=$(echo "${START}" | tr -d ':'); _hi=$(echo "${END}" | tr -d ':')
+  AFTER_LOGS=$(ls .snakemake/log/*.snakemake.log 2>/dev/null |
+    awk -v lo="${_lo}" -v hi="${_hi}" '{ n=$0; sub(/.*\//, "", n); t=substr(n, 1, 17); if (t >= lo && t <= hi) print }' | sort)
   BEFORE_LOG=$(ls .snakemake/log/2026-11-23T191328*.snakemake.log)
   echo "before log: ${BEFORE_LOG}"
   echo "after logs: ${AFTER_LOGS}"
