@@ -23,3 +23,5 @@ call_min_per_mb: 2.0
 label_mem_mb: 30000
 label_threads: 4
 threads: 4
+# 1000 Genomes CRAMs are coordinate-sorted; auto writes the slice without samtools sort.
+fetch_sort: auto

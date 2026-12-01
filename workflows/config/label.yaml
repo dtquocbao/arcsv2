@@ -24,3 +24,5 @@ cram:
   NA19700: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3239913/NA19700.final.cram
 sequential: true
 threads: 4
+# auto skips sort when the CRAM @HD line says SO:coordinate. always sorts; never slices directly.
+fetch_sort: auto

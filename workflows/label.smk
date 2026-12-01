@@ -3,7 +3,8 @@
 # are container paths. Fill workflows/config/label.yaml before a pilot.
 # Inside the container the tools are already on PATH, so omit --use-conda.
 # Outside it, `snakemake --use-conda` builds environment.yml per rule.
-# fetch_region sorts and indexes the BAM; pysam fetch requires the .bai.
+# fetch_region indexes the BAM; pysam fetch requires the .bai. A
+# coordinate-sorted CRAM (fetch_sort=auto) is sliced directly.
 #
 # Set data_root: /data in label.yaml (or label.auto.yaml) so haps/work/results/
 # labels live on the Docker volume. Pilot configs keep data_root: "." .
@@ -136,6 +137,14 @@ def hap_fasta(sample, which):
     return data(f"haps/{sample}.{which}.fa")
 
 
+def fetch_sort_mode() -> str:
+    """``auto`` reads @HD. ``always`` sorts. ``never`` writes the slice directly."""
+    mode = str(config.get("fetch_sort", "auto")).strip()
+    if mode not in {"auto", "always", "never"}:
+        raise ValueError(f"fetch_sort must be auto, always, or never (got {mode!r})")
+    return mode
+
+
 def coverage_flags() -> str:
     """Reference and gaps for ``arcsv2 ml-coverage``. Empty paths are omitted."""
     parts: list[str] = []
@@ -192,12 +201,25 @@ rule fetch_region:
     params:
         reference=config["reference"],
         cram=lambda wildcards: config["cram"][wildcards.sample],
+        # auto reads @HD once. always is view -u | sort -l 1. never is view -1.
+        fetch_sort=fetch_sort_mode(),
     conda:
         _CONDA_ENV
     shell:
-        "samtools view -u -T {params.reference:q} {params.cram:q} {wildcards.chrom:q} "
-        "| samtools sort -o {output.bam:q}\n"
-        "samtools index {output.bam:q} {output.bai:q}"
+        """
+        set -euo pipefail
+        export FETCH_SORT={params.fetch_sort:q}
+        export FETCH_REFERENCE={params.reference:q}
+        export FETCH_CRAM={params.cram:q}
+        export FETCH_CHROM={wildcards.chrom:q}
+        export FETCH_BAM={output.bam:q}
+        export FETCH_BAI={output.bai:q}
+        export FETCH_HEADER=
+        if [ "$FETCH_SORT" = auto ]; then
+            FETCH_HEADER=$(samtools view -H -T "$FETCH_REFERENCE" "$FETCH_CRAM" | awk '/^@HD/') || exit 1
+        fi
+        eval "$(python -c 'import sys; sys.path.insert(0, "."); from workflows.fetch_region import emit; emit()')"
+        """
 
 rule call:
     input:
