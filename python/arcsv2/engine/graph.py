@@ -255,6 +255,7 @@ class Edge:
         "read_end",
         "_reads",
         "_adj_override",
+        "_key",
     )
 
     def __init__(
@@ -274,6 +275,9 @@ class Edge:
     ) -> None:
         self.u = u
         self.v = v
+        # u and v are fixed for the life of the object. shell_copy and the
+        # insertion remap build a new Edge; they do not assign these fields.
+        self._key = (u, v) if u <= v else (v, u)
         self.support = support
         self.reference = reference
         self.store = store
@@ -302,7 +306,7 @@ class Edge:
         self._adj_override = None
 
     def key(self) -> tuple[int, int]:
-        return (min(self.u, self.v), max(self.u, self.v))
+        return self._key
 
     def shell_copy(self) -> "Edge":
         """Copy mutable edge fields; share immutable CSR store (M3/M4 safe)."""

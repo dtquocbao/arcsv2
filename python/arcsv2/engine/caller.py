@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 import random
 import sys
@@ -29,6 +30,7 @@ from arcsv2.engine.classify import (
 )
 from arcsv2.engine.evidence import SplitHit
 from arcsv2.engine.graph import (
+    ER_IN_LIKELIHOOD,
     Block,
     Edge,
     EdgeRead,
@@ -1676,8 +1678,61 @@ def _blocks_near(blocks: list[Block], idx: int, width: int) -> tuple[int, int]:
     return first, last
 
 
-def _boundary_index(blocks: list[Block], bp: Breakpoint) -> int | None:
-    for b in range(len(blocks) - 1):
+def _boundary_tables(blocks: list[Block], n_ref: int) -> tuple[list[int], list[int], list[bool], bool]:
+    """Block ends, starts, and skipped cuts for the reference prefix.
+
+    Built once per chromosome. Reference blocks stay in genomic order while
+    insertions are scored, so a later search can bisect instead of scanning.
+    """
+    ends = [blocks[b].end for b in range(n_ref)]
+    starts = [blocks[b].start for b in range(n_ref)]
+    skip = [
+        blocks[b].is_insertion or blocks[b + 1].is_insertion or blocks[b + 1].gap_left
+        for b in range(n_ref - 1)
+    ]
+    ordered = all(
+        ends[b] <= ends[b + 1] and starts[b] <= starts[b + 1] for b in range(n_ref - 1)
+    )
+    return ends, starts, skip, ordered
+
+
+def _boundary_index(
+    blocks: list[Block],
+    bp: Breakpoint,
+    n_ref: int | None = None,
+    tables: tuple[list[int], list[int], list[bool], bool] | None = None,
+) -> int | None:
+    """First reference cut the breakpoint spans. ``tables`` is the bisect form.
+
+    The cut between ``b`` and ``b + 1`` matches when the breakpoint starts
+    before the next block and ends after this one. Gap cuts and insertion
+    blocks are skipped. Ties keep the leftmost cut, matching the linear scan.
+    ``n_ref`` limits the search to the reference prefix without copying it.
+    """
+    if tables is not None:
+        ends, starts, skip, ordered = tables
+        n = len(ends)
+        if n < 2:
+            return None
+        if not ordered:
+            for b in range(n - 1):
+                if skip[b]:
+                    continue
+                if bp.start < starts[b + 1] and bp.end > ends[b]:
+                    return b
+            return None
+        # ends[b] < bp.end, and starts[b + 1] > bp.start. Both arrays are
+        # non-decreasing, so the matches are one integer range.
+        hi = min(bisect.bisect_right(ends, bp.end - 1), n - 1)
+        lo = bisect.bisect_right(starts, bp.start) - 1
+        if lo < 0:
+            lo = 0
+        for b in range(lo, hi):
+            if not skip[b]:
+                return b
+        return None
+    last = len(blocks) if n_ref is None else n_ref
+    for b in range(last - 1):
         if blocks[b].is_insertion or blocks[b + 1].is_insertion or blocks[b + 1].gap_left:
             continue
         if bp.start < blocks[b + 1].start and bp.end > blocks[b].end:
@@ -1727,11 +1782,35 @@ def _reads_touching_sorted(
             continue
         if edge.u // 2 < first and edge.v // 2 < first:
             continue
-        for i in range(len(edge.reads)):
-            if not edge.reads[i].in_likelihood:
-                continue
-            index.append((edge, i))
+        index.extend((edge, i) for i in _likelihood_read_indices(edge))
     return index
+
+
+def _likelihood_read_indices(edge: Edge) -> list[int]:
+    """Local read indexes with ``in_likelihood``, without building a view per read."""
+    store = edge.store
+    if store is not None:
+        flags = store.flags
+        start = edge.read_start
+        return [
+            i - start
+            for i in range(start, edge.read_end)
+            if int(flags[i]) & ER_IN_LIKELIHOOD
+        ]
+    reads = edge._reads
+    if not reads:
+        return []
+    return [i for i, read in enumerate(reads) if read.in_likelihood]
+
+
+def _store_adj(store, ptr_arr, len_arr, index: int) -> tuple[int, ...] | None:
+    """Same tuple ``EdgeReadView._adj_from_store`` returns for this row."""
+    ptr = int(ptr_arr[index])
+    length = int(len_arr[index])
+    if ptr < 0 or length <= 0:
+        return None
+    flat = store.adj_flat
+    return tuple(int(x) for x in flat[ptr : ptr + length])
 
 
 def _graph_plus_insertion(graph: Graph, after: int, size: int, support: int) -> tuple[Graph, int]:
@@ -1753,17 +1832,28 @@ def _path_through(start: int, end_inclusive: int) -> tuple[int, ...]:
     return tuple(nodes)
 
 
-def _remap_node(node: int, lo: int) -> int:
-    return in_node(node // 2 - lo) if node % 2 == 0 else out_node(node // 2 - lo)
+def _remap_node(node: int, lo: int, cache: dict[int, int] | None = None) -> int:
+    if cache is not None:
+        hit = cache.get(node)
+        if hit is not None:
+            return hit
+    mapped = in_node(node // 2 - lo) if node % 2 == 0 else out_node(node // 2 - lo)
+    if cache is not None:
+        cache[node] = mapped
+    return mapped
 
 
-def _remap_adj(adj: tuple[int, ...] | None, lo: int) -> tuple[int, ...] | None:
+def _remap_adj(
+    adj: tuple[int, ...] | None,
+    lo: int,
+    cache: dict[int, int] | None = None,
+) -> tuple[int, ...] | None:
     if adj is None:
         return None
-    return tuple(_remap_node(n, lo) for n in adj)
+    return tuple(_remap_node(n, lo, cache) for n in adj)
 
 
-def _remap_edge_read(read: EdgeRead, lo: int) -> EdgeRead:
+def _remap_edge_read(read: EdgeRead, lo: int, cache: dict[int, int] | None = None) -> EdgeRead:
     if read.adj1 is None and read.adj2 is None:
         return read
     return EdgeRead(
@@ -1777,17 +1867,25 @@ def _remap_edge_read(read: EdgeRead, lo: int) -> EdgeRead:
         distant=read.distant,
         mate_len=read.mate_len,
         supports_adjacency=read.supports_adjacency,
-        adj1=_remap_adj(read.adj1, lo),
-        adj2=_remap_adj(read.adj2, lo),
+        adj1=_remap_adj(read.adj1, lo, cache),
+        adj2=_remap_adj(read.adj2, lo, cache),
         in_likelihood=read.in_likelihood,
     )
 
 
-def _remap_edge_for_insertion(edge: Edge, lo: int) -> Edge:
-    """Private edge shell with remapped endpoints/adj; CSR stays shared."""
+def _remap_edge_for_insertion(
+    edge: Edge,
+    lo: int,
+    cache: dict[int, int] | None = None,
+) -> Edge:
+    """Private edge shell with remapped endpoints/adj; CSR stays shared.
+
+    ``cache`` remembers ``_remap_node`` for this site. Endpoints are remapped
+    once per edge. Adjacency nodes that repeat across reads reuse the cache.
+    """
     remapped = Edge(
-        u=_remap_node(edge.u, lo),
-        v=_remap_node(edge.v, lo),
+        u=_remap_node(edge.u, lo, cache),
+        v=_remap_node(edge.v, lo, cache),
         support=edge.support,
         reference=edge.reference,
         store=edge.store,
@@ -1797,14 +1895,20 @@ def _remap_edge_for_insertion(edge: Edge, lo: int) -> Edge:
     )
     if edge.store is not None:
         overrides: dict[int, tuple[tuple[int, ...] | None, tuple[int, ...] | None]] = {}
-        for i in range(len(remapped.reads)):
-            read = edge.reads[i]
-            if read.adj1 is None and read.adj2 is None:
+        store = edge.store
+        start = edge.read_start
+        for local_i, global_i in enumerate(range(start, edge.read_end)):
+            adj1 = _store_adj(store, store.adj1_ptr, store.adj1_len, global_i)
+            adj2 = _store_adj(store, store.adj2_ptr, store.adj2_len, global_i)
+            if adj1 is None and adj2 is None:
                 continue
-            overrides[i] = (_remap_adj(read.adj1, lo), _remap_adj(read.adj2, lo))
+            overrides[local_i] = (
+                _remap_adj(adj1, lo, cache),
+                _remap_adj(adj2, lo, cache),
+            )
         remapped._adj_override = overrides or None
     else:
-        remapped._reads = [_remap_edge_read(r, lo) for r in (edge._reads or ())]
+        remapped._reads = [_remap_edge_read(r, lo, cache) for r in (edge._reads or ())]
     return remapped
 
 
@@ -1837,13 +1941,15 @@ def _insertion_test_window(
         + _path_through(after_l + 1, last_l - 1)
     )
     # Remap each distinct edge once. CSR columns stay shared; adj overrides
-    # live only on the private shell (avoids the M3 share bug).
+    # live only on the private shell (avoids the M3 share bug). Node ids repeat
+    # across the edges of one site, so one cache serves every remap.
     edge_map: dict[int, Edge] = {}
+    node_cache: dict[int, int] = {}
     local_reads: list[tuple[Edge, int]] = []
     for edge, ridx in reads:
         remapped = edge_map.get(id(edge))
         if remapped is None:
-            remapped = _remap_edge_for_insertion(edge, lo)
+            remapped = _remap_edge_for_insertion(edge, lo, node_cache)
             edge_map[id(edge)] = remapped
         local_reads.append((remapped, ridx))
     return ref_blocks, test_blocks, new_local, ref_path, test_path, local_reads
@@ -1893,13 +1999,14 @@ def _score_one_insertion(
     pi: float,
     sorted_edges,
     by_block,
+    boundary=None,
 ) -> tuple[int | None, int, int, int]:
     """Score one site against the current graph. Does not append a block.
 
     Returns ``(after, chosen, n_reads, pos)``. ``chosen`` is 0 when the site
     is not placed. ``after`` is None when the breakpoint has no boundary.
     """
-    after = _boundary_index(graph.blocks[:n_ref], bp)
+    after = _boundary_index(graph.blocks, bp, n_ref, boundary)
     pos = _insertion_pos(graph.blocks, after, n_ref, bp)
     if after is None:
         return None, 0, 0, pos
@@ -1991,6 +2098,7 @@ _INS_LIBS: list[LibraryModel] | None = None
 _INS_PI: float = 0.0
 _INS_SORTED: list | None = None
 _INS_BY_BLOCK: dict | None = None
+_INS_BOUNDARY: tuple | None = None
 
 
 def _bind_ins_context(
@@ -2003,9 +2111,10 @@ def _bind_ins_context(
     pi: float,
     sorted_edges,
     by_block,
+    boundary=None,
 ) -> None:
     global _INS_GRAPH, _INS_CANDIDATES, _INS_N_REF, _INS_WIDTH, _INS_SIZES
-    global _INS_LIBS, _INS_PI, _INS_SORTED, _INS_BY_BLOCK
+    global _INS_LIBS, _INS_PI, _INS_SORTED, _INS_BY_BLOCK, _INS_BOUNDARY
     _INS_GRAPH = graph
     _INS_CANDIDATES = candidates
     _INS_N_REF = n_ref
@@ -2015,11 +2124,12 @@ def _bind_ins_context(
     _INS_PI = pi
     _INS_SORTED = sorted_edges
     _INS_BY_BLOCK = by_block
+    _INS_BOUNDARY = boundary
 
 
 def _clear_ins_context() -> None:
     global _INS_GRAPH, _INS_CANDIDATES, _INS_N_REF, _INS_WIDTH, _INS_SIZES
-    global _INS_LIBS, _INS_PI, _INS_SORTED, _INS_BY_BLOCK
+    global _INS_LIBS, _INS_PI, _INS_SORTED, _INS_BY_BLOCK, _INS_BOUNDARY
     _INS_GRAPH = None
     _INS_CANDIDATES = None
     _INS_N_REF = 0
@@ -2029,6 +2139,7 @@ def _clear_ins_context() -> None:
     _INS_PI = 0.0
     _INS_SORTED = None
     _INS_BY_BLOCK = None
+    _INS_BOUNDARY = None
 
 
 def _ins_worker_init(
@@ -2051,6 +2162,7 @@ def _ins_worker_init(
         pi,
         sorted_edges,
         _edges_by_block(graph),
+        _boundary_tables(graph.blocks, n_ref),
     )
 
 
@@ -2072,6 +2184,7 @@ def _score_insertion_index(index: int) -> tuple:
         _INS_PI,
         _INS_SORTED,
         _INS_BY_BLOCK,
+        _INS_BOUNDARY,
     )
     return index, after, chosen, n_reads, pos, time.perf_counter() - started
 
@@ -2088,6 +2201,7 @@ def _score_insertions_parallel(
     by_block,
     workers: int,
     progress: Progress | None,
+    boundary=None,
 ) -> list[tuple]:
     """Score every candidate against the pre-loop graph. Result order is candidate order."""
     import multiprocessing as mp
@@ -2097,7 +2211,16 @@ def _score_insertions_parallel(
     use_fork = "fork" in start_methods
     ctx = mp.get_context("fork" if use_fork else "spawn")
     _bind_ins_context(
-        graph, candidates, n_ref, width, sizes, libs, pi, sorted_edges, by_block
+        graph,
+        candidates,
+        n_ref,
+        width,
+        sizes,
+        libs,
+        pi,
+        sorted_edges,
+        by_block,
+        boundary,
     )
     initargs = () if use_fork else (graph, candidates, n_ref, width, sizes, libs, pi)
     initializer = None if use_fork else _ins_worker_init
@@ -2175,6 +2298,7 @@ def place_novel_insertions(
     # The index is a snapshot: novel-insertion edges added below have no reads.
     sorted_edges = sorted(graph.edges.values(), key=lambda item: item.key())
     by_block = _edges_by_block(graph)
+    boundary = _boundary_tables(graph.blocks, n_ref)
     workers = cfg.threads if cfg.threads > 1 and len(candidates) > 1 else 1
     if workers == 1:
         report_every = max(1, len(candidates) // 20) if candidates else 1
@@ -2183,7 +2307,7 @@ def place_novel_insertions(
                 progress.stage("insertions", f"{i}/{len(candidates)} sites ({len(added)} kept)")
             started = time.perf_counter()
             after, chosen, n_reads, pos = _score_one_insertion(
-                graph, bp, n_ref, width, sizes, libs, pi, sorted_edges, by_block
+                graph, bp, n_ref, width, sizes, libs, pi, sorted_edges, by_block, boundary
             )
             _log_slow_insertion(progress, pos, n_reads, sizes, time.perf_counter() - started)
             if after is None or chosen <= 0:
@@ -2203,6 +2327,7 @@ def place_novel_insertions(
             by_block,
             workers,
             progress,
+            boundary,
         )
         for after, chosen, n_reads, pos, elapsed in scored:
             _log_slow_insertion(progress, pos, n_reads, sizes, elapsed)

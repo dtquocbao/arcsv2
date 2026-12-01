@@ -5,10 +5,11 @@
 #   export GHCR_USER=dtquocbao          # GitHub username / org that owns the package
 #   export GHCR_TOKEN=ghp_...           # PAT with write:packages (and read:packages)
 #   # or: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+#   export VERSION_TAG=1.7.4            # required. 1.6.1 is the frozen baseline.
 #   bash scripts/publish_ghcr.sh
 #
 # Tags pushed:
-#   ghcr.io/$GHCR_USER/arcsv2:1.6.1
+#   ghcr.io/$GHCR_USER/arcsv2:$VERSION_TAG
 #   ghcr.io/$GHCR_USER/arcsv2:latest-dev
 #   ghcr.io/$GHCR_USER/arcsv2:ml0
 #
@@ -20,7 +21,10 @@ set -euo pipefail
 
 GHCR_USER="${GHCR_USER:-dtquocbao}"
 SRC_IMAGE="${SRC_IMAGE:-arcsv2:ml0}"
-VERSION_TAG="${VERSION_TAG:-1.6.1}"
+if [[ -z "${VERSION_TAG:-}" ]]; then
+  echo "VERSION_TAG is required. Refusing to default to 1.6.1, which would overwrite the baseline." >&2
+  exit 1
+fi
 REGISTRY="ghcr.io/${GHCR_USER}/arcsv2"
 
 if ! command -v docker >/dev/null 2>&1; then

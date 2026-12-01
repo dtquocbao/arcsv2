@@ -2,17 +2,22 @@
 # Usage:
 #   $env:GHCR_USER = "dtquocbao"
 #   $env:GHCR_TOKEN = "ghp_..."   # PAT: write:packages, read:packages
+#   $env:VERSION_TAG = "1.7.4"    # required. 1.6.1 is the frozen baseline.
 #   .\scripts\publish_ghcr.ps1
 param(
     [string]$GhcrUser = $(if ($env:GHCR_USER) { $env:GHCR_USER } else { "dtquocbao" }),
     [string]$SrcImage = $(if ($env:SRC_IMAGE) { $env:SRC_IMAGE } else { "arcsv2:ml0" }),
-    [string]$VersionTag = $(if ($env:VERSION_TAG) { $env:VERSION_TAG } else { "1.6.1" })
+    [string]$VersionTag = $(if ($env:VERSION_TAG) { $env:VERSION_TAG } else { "" })
 )
 
 # Continue, not Stop: Docker Desktop on WSL prints warnings (e.g. blkio) to stderr,
 # which Windows PowerShell 5.1 turns into terminating errors under Stop. Each docker
 # call below is checked with $LASTEXITCODE instead.
 $ErrorActionPreference = "Continue"
+if ([string]::IsNullOrWhiteSpace($VersionTag)) {
+    Write-Error "VERSION_TAG is required. Refusing to default to 1.6.1, which would overwrite the baseline."
+    exit 1
+}
 $Registry = "ghcr.io/$GhcrUser/arcsv2"
 
 docker info 2>$null | Out-Null
