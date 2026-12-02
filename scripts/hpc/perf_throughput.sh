@@ -10,18 +10,21 @@
 #   ...when the controller is done:
 #   bash scripts/hpc/perf_throughput.sh report
 #
-# Env: THRU_TAG (default thru1), THRU_N (default 10), THRU_JOBS (default 400),
+# Env: THRU_TAG (default thru1), THRU_N (default 10), THRU_JOBS (default 120),
 #      ARCSV2_SIF (default: run_label.sh default, image 1.7.1).
 #
-# Disk: each genome fetches about 37 GB of per-chromosome BAMs; they are deleted after
-# call + coverage. 10 genomes peak at roughly 370 GB. Check showquota first.
+# Disk: label.smk ranks coverage above call above fetch_region, and this jobs
+# cap stops the controller from starting another fetch while BAMs are waiting.
+# Together they bound how many region BAMs exist at once, about jobs × 1.8 GB
+# (120 jobs is roughly 200–250 GB) however many genomes are in the run.
+# Check showquota first.
 
 set -euo pipefail
 ROOT="${SCRATCH}/arcsv2"
 REPO="${ROOT}/repo"
 TAG="${THRU_TAG:-thru1}"
 N="${THRU_N:-10}"
-JOBS="${THRU_JOBS:-400}"
+JOBS="${THRU_JOBS:-120}"
 BASE_CFG="${REPO}/workflows/config/label.ml2.test.yaml"
 CFG="${REPO}/workflows/config/label.${TAG}.yaml"
 OUT="${REPO}/export/perf/${TAG}"

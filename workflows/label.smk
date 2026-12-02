@@ -189,6 +189,9 @@ rule all:
         labels("dataset.summary.json"),
 
 rule fetch_region:
+    # Default priority. coverage (20) and call (10) run first so a finished
+    # region BAM is deleted before another fetch adds one.
+    priority: 0
     output:
         # temp() so the per-chromosome BAM and index are removed once call and
         # coverage have both finished. coverage lists them as inputs, so they
@@ -222,6 +225,8 @@ rule fetch_region:
         """
 
 rule call:
+    # Ahead of fetch_region so a fetched BAM is consumed before more are downloaded.
+    priority: 10
     input:
         bam=data("work/{sample}/{chrom}.bam"),
         bai=data("work/{sample}/{chrom}.bam.bai"),
@@ -251,6 +256,8 @@ rule coverage:
     which has no ml-coverage command, still runs the working tree. The call
     rule does not set PYTHONPATH, so the caller stays the image build.
     """
+    # Highest: this is the job that lets Snakemake delete the temp region BAM.
+    priority: 20
     input:
         calls=results("{sample}/{chrom}/arcsv_out.tab"),
         bam=data("work/{sample}/{chrom}.bam"),

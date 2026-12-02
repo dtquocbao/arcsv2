@@ -45,6 +45,14 @@ and profiling scripts and the results so far are in the README section
 Scratch: each genome's region BAMs take about 37 GB until its `merge`
 finishes. `run_label.sh` refuses to start with under 150 GB free.
 
+With many genomes in one controller, Snakemake will keep starting fetches
+while earlier BAMs are still on disk. `label.smk` gives `coverage` priority
+20 and `call` priority 10, above `fetch_region` at 0, so a job that frees a
+BAM runs before another download. Pair that with a jobs cap of about 120
+(`THRU_JOBS` in `scripts/hpc/perf_throughput.sh`). A region BAM is about 1.8 GB,
+so the cap keeps peak scratch around 200–250 GB no matter how many genomes
+are in the run. On 2026-12-01 a cap of 400 with 23 genomes filled the 1 TB quota.
+
 ## Controller environment
 
 Create it on `$SCRATCH`, never in `$HOME` (10k-file quota). Run the installer
