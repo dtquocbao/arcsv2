@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from workflows.fetch_region import build_fetch_shell, fetch_log_line, header_sort_order
+from workflows.fetch_region import (
+    build_fetch_shell,
+    fetch_log_line,
+    header_sort_order,
+    reference_mismatch,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -115,3 +120,29 @@ def test_fetch_region_rule_calls_the_helper():
     call = text.split("rule call:", 1)[1].split("\nrule ", 1)[0]
     assert "fetch_sort" not in call
     assert "PYTHONPATH" not in call
+    assert "check_reference_stdin" in rule
+    assert "export FETCH_ALL" not in rule
+
+
+def _sq_header(chr1_len: int, *, drop: str | None = None) -> str:
+    lines = ["@HD\tVN:1.6\tSO:coordinate"]
+    names = [f"chr{i}" for i in range(1, 23)] + ["chrX"]
+    for name in names:
+        if name == drop:
+            continue
+        length = chr1_len if name == "chr1" else 1000
+        lines.append(f"@SQ\tSN:{name}\tLN:{length}")
+    return "\n".join(lines) + "\n"
+
+
+def test_reference_check_matches_chr1_length():
+    fai = {"chr1": 248956422}
+    assert reference_mismatch(_sq_header(248956422), fai) is None
+    short = reference_mismatch(_sq_header(100), fai)
+    assert short is not None
+    assert short.startswith("reference mismatch: input uses ")
+    assert "chr1 length 100" in short
+    assert "config reference is chr1 length 248956422" in short
+    missing = reference_mismatch(_sq_header(248956422, drop="chrX"), fai)
+    assert missing is not None
+    assert "missing chrX" in missing

@@ -81,6 +81,72 @@ def build_fetch_shell(
     return f"echo {log} >&2\n{view}\nsamtools index {out} {index}\n"
 
 
+REQUIRED_CONTIGS = [f"chr{i}" for i in range(1, 23)] + ["chrX"]
+
+
+def sq_lengths(header: str) -> dict[str, int]:
+    """``SN`` to ``LN`` from ``@SQ`` lines."""
+    lengths: dict[str, int] = {}
+    for line in header.splitlines():
+        if not line.startswith("@SQ"):
+            continue
+        fields: dict[str, str] = {}
+        for field in line.split("\t"):
+            if ":" in field:
+                key, value = field.split(":", 1)
+                fields[key] = value
+        name = fields.get("SN")
+        length = fields.get("LN")
+        if name and length and length.isdigit():
+            lengths[name] = int(length)
+    return lengths
+
+
+def fai_lengths(path: str) -> dict[str, int]:
+    """Contig lengths from a ``.fai``. Missing file is an empty map."""
+    fai = path if path.endswith(".fai") else path + ".fai"
+    if not os.path.isfile(fai):
+        return {}
+    lengths: dict[str, int] = {}
+    with open(fai, encoding="utf-8") as handle:
+        for line in handle:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 2 and parts[1].isdigit():
+                lengths[parts[0]] = int(parts[1])
+    return lengths
+
+
+def reference_mismatch(header: str, reference_lengths: dict[str, int]) -> str | None:
+    """None when the input has chr1–chr22, chrX and the same chr1 length as the fai.
+
+    Otherwise ``reference mismatch: input uses <x>, config reference is <y>``.
+    """
+    seen = sq_lengths(header)
+    missing = [name for name in REQUIRED_CONTIGS if name not in seen]
+    input_chr1 = seen.get("chr1")
+    config_chr1 = reference_lengths.get("chr1")
+    length_differs = input_chr1 != config_chr1
+    if not missing and not length_differs:
+        return None
+    used: list[str] = []
+    if missing:
+        used.append("missing " + ",".join(missing))
+    if length_differs:
+        shown = input_chr1 if input_chr1 is not None else "absent"
+        used.append(f"chr1 length {shown}")
+    config = f"chr1 length {config_chr1}" if config_chr1 is not None else "chr1 length absent"
+    return f"reference mismatch: input uses {'; '.join(used)}, config reference is {config}"
+
+
+def check_reference_stdin() -> None:
+    """Read a SAM header on stdin. Exit 1 when it does not match ``FETCH_REFERENCE``.fai."""
+    header = sys.stdin.read()
+    message = reference_mismatch(header, fai_lengths(os.environ["FETCH_REFERENCE"]))
+    if message:
+        sys.stderr.write(message + "\n")
+        raise SystemExit(1)
+
+
 def emit() -> None:
     """Print the shell script. The fetch job passes paths and the header in the environment."""
     sys.stdout.write(

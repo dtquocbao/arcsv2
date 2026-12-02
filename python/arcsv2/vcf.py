@@ -133,7 +133,9 @@ def _info(row: dict[str, str], svtype: str) -> str:
         fields.append("IMPRECISE")
     if row.get("ml_prob") not in (None, "", "NA"):
         fields.append(f"MLPROB={row['ml_prob']}")
-        fields.append(f"MLCLASS={row.get('ml_class', svtype)}")
+        # ml-predict writes sv_class. Older rows used ml_class. Either is the class name.
+        ml_class = row.get("ml_class") or row.get("sv_class") or svtype
+        fields.append(f"MLCLASS={ml_class}")
     return ";".join(fields)
 
 

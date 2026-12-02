@@ -31,3 +31,9 @@ set-resources:
     slurm_partition: "short"
   coverage:
     slurm_partition: "short"
+  context:
+    slurm_partition: "short"
+  predict:
+    slurm_partition: "short"
+  vcf:
+    slurm_partition: "short"

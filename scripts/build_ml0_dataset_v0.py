@@ -19,9 +19,7 @@ import pandas as pd
 import pysam
 
 from arcsv2.beds import read_bed_by_chrom
-from arcsv2.merge_filter import _frac, inslen_is_lower_bound
-
-FLANK = 500
+from arcsv2.context import context_values
 
 IDENTITY_OUT = [
     "sample",
@@ -69,22 +67,6 @@ def load_meta(path: Path) -> dict[str, dict[str, str]]:
         if sample:
             meta[sample] = row
     return meta
-
-
-def gc_fraction(fasta: pysam.FastaFile, chrom: str, start: int, end: int, flank: int) -> float:
-    lo = max(0, start - flank)
-    hi = end + flank
-    try:
-        seq = fasta.fetch(chrom, lo, hi).upper()
-    except (ValueError, KeyError):
-        return float("nan")
-    n_gc = n = 0
-    for base in seq:
-        if base in "ACGT":
-            n += 1
-            if base in "GC":
-                n_gc += 1
-    return (n_gc / n) if n else float("nan")
 
 
 def summarize(df: pd.DataFrame) -> dict:
@@ -187,13 +169,24 @@ def main() -> int:
                     # raw caller + label columns
                     for key, val in row.items():
                         out[key] = val
-                    out["frac_simple_repeat"] = _frac(start, end, simp.get(chrom, []))
-                    out["frac_segdup"] = _frac(start, end, seg.get(chrom, []))
-                    out["frac_blacklist"] = _frac(start, end, black.get(chrom, []))
-                    out["frac_gap"] = _frac(start, end, gaps.get(chrom, []))
-                    out["gc_flank_500"] = gc_fraction(fasta, chrom, start, end, FLANK)
+                    fields = context_values(
+                        chrom,
+                        start,
+                        end,
+                        fasta,
+                        simple=simp.get(chrom, []),
+                        segdup=seg.get(chrom, []),
+                        gap=gaps.get(chrom, []),
+                        blacklist=black.get(chrom, []),
+                        inslen=row.get("inslen"),
+                    )
+                    out["frac_simple_repeat"] = fields["frac_simple_repeat"]
+                    out["frac_segdup"] = fields["frac_segdup"]
+                    out["frac_blacklist"] = fields["frac_blacklist"]
+                    out["frac_gap"] = fields["frac_gap"]
+                    out["gc_flank_500"] = fields["gc_flank_500"]
                     out["coverage_ratio"] = float("nan")
-                    out["length_is_lower_bound"] = inslen_is_lower_bound(row.get("inslen"))
+                    out["length_is_lower_bound"] = fields["length_is_lower_bound"]
                     rows.append(out)
     finally:
         fasta.close()

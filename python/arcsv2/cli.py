@@ -571,6 +571,57 @@ def ml_predict_cmd(
     typer.echo(f"wrote {len(scored)} scored calls to {out}")
 
 
+@app.command("ml-context")
+def ml_context_cmd(
+    calls: Path = typer.Option(..., "--calls", help="merged.tab"),
+    out: Path = typer.Option(..., "--out", "-o"),
+    reference: Path = typer.Option(..., "--reference", "-R"),
+    coverage: list[Path] = typer.Option([], "--coverage", help="coverage.tsv, repeatable"),
+    gaps: Path | None = typer.Option(None, "--gaps"),
+    segdups: Path | None = typer.Option(None, "--segdups"),
+    simple_repeats: Path | None = typer.Option(None, "--simple-repeats"),
+) -> None:
+    """Add the f2 context columns. Other columns are copied unchanged."""
+    from arcsv2.context import write_context_table
+
+    try:
+        n = write_context_table(
+            calls,
+            coverage,
+            out,
+            reference=reference,
+            gaps=gaps,
+            segdups=segdups,
+            simple_repeats=simple_repeats,
+        )
+    except (ValueError, SystemExit) as exc:
+        raise typer.BadParameter(str(exc)) from None
+    typer.echo(f"wrote {n} calls with context to {out}")
+
+
+@app.command("ml-vcf")
+def ml_vcf_cmd(
+    calls: Path = typer.Option(..., "--calls", help="scored call table"),
+    sample: str = typer.Option(..., "--sample"),
+    reference: Path = typer.Option(..., "--reference", "-R"),
+    out: Path = typer.Option(..., "--out", "-o", help="output .vcf.gz"),
+    model_name: str | None = typer.Option(None, "--model-name"),
+) -> None:
+    """Write a bgzipped, tabix-indexed VCF. FILTER is PASS or MLFAIL from ml_pass."""
+    from arcsv2.vcf import contigs_from_fai, write_vcf_gz
+
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        raise typer.BadParameter(f"no calls in {calls}")
+    header = lines[0].split("\t")
+    rows = [dict(zip(header, line.split("\t"))) for line in lines[1:] if line]
+    contigs = contigs_from_fai(reference)
+    if not contigs:
+        raise typer.BadParameter(f"no contigs in {reference}.fai")
+    path = write_vcf_gz(rows, out, sample, contigs, model=model_name)
+    typer.echo(f"wrote {path}")
+
+
 @app.command("ml-eval")
 def ml_eval_cmd(
     labels: Path = typer.Option(..., "--labels"),

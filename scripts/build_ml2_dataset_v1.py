@@ -22,16 +22,16 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
-import importlib.util
 import json
-import sys
 import math
 import os
+import sys
 from collections import Counter
 from pathlib import Path
 
 import pandas as pd
 
+from arcsv2.context import annotate_missing, as_coverage
 from arcsv2.train import class_of_row
 
 EXTRA = ["coverage_ratio_chrom", "split", "coverage_source"]
@@ -80,20 +80,6 @@ def load_meta(path: Path) -> dict[str, dict[str, str]]:
     return meta
 
 
-def as_coverage(value: object) -> str:
-    """Coverage text for the table. Missing stays ``NA``; nothing is imputed."""
-    if isinstance(value, float):
-        if math.isnan(value):
-            return "NA"
-        return format(value, ".12g")
-    if value is None:
-        return "NA"
-    text = str(value).strip()
-    if text in _MISSING:
-        return "NA"
-    return text
-
-
 def label_text(value: object) -> str:
     if isinstance(value, float) and math.isnan(value):
         return "NA"
@@ -103,13 +89,6 @@ def label_text(value: object) -> str:
     if text in _MISSING or text.lower() == "none":
         return "NA"
     return text
-
-
-def _has_context(row: dict) -> bool:
-    text = row.get("frac_simple_repeat")
-    if text is None:
-        return False
-    return str(text).strip() not in ("",)
 
 
 def normalize_call(row: dict, meta: dict[str, dict[str, str]]) -> dict:
@@ -135,16 +114,6 @@ def call_key(row: dict) -> tuple[str, str]:
     return (str(row.get("sample") or ""), str(row.get("call_id") or row.get("id") or ""))
 
 
-def _v0_module():
-    path = Path(__file__).resolve().with_name("build_ml0_dataset_v0.py")
-    spec = importlib.util.spec_from_file_location("build_ml0_dataset_v0", path)
-    if spec is None or spec.loader is None:
-        raise SystemExit(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def annotate_context(
     rows: list[dict],
     reference: Path | None,
@@ -152,44 +121,8 @@ def annotate_context(
     segdups: Path | None,
     simple_repeats: Path | None,
 ) -> None:
-    """Fill context with the dataset_v0 helpers. Blacklist stays 0."""
-    missing = [row for row in rows if not _has_context(row)]
-    if not missing:
-        return
-    if reference is None or not reference.is_file():
-        raise SystemExit(
-            "labeled rows lack frac_simple_repeat; pass --reference, --gaps, "
-            "--segdups, and --simple-repeats"
-        )
-    v0 = _v0_module()
-    import pysam
-
-    from arcsv2.beds import read_bed_by_chrom
-
-    gap_bed = read_bed_by_chrom(gaps) if gaps is not None and gaps.is_file() else {}
-    seg_bed = read_bed_by_chrom(segdups) if segdups is not None and segdups.is_file() else {}
-    simp_bed = (
-        read_bed_by_chrom(simple_repeats)
-        if simple_repeats is not None and simple_repeats.is_file()
-        else {}
-    )
-    fasta = pysam.FastaFile(str(reference))
-    try:
-        for row in missing:
-            chrom = row["chrom"]
-            start = int(row["start"])
-            end = int(row["end"])
-            row["frac_simple_repeat"] = v0._frac(start, end, simp_bed.get(chrom, []))
-            row["frac_segdup"] = v0._frac(start, end, seg_bed.get(chrom, []))
-            row["frac_blacklist"] = 0.0
-            row["frac_gap"] = v0._frac(start, end, gap_bed.get(chrom, []))
-            row["gc_flank_500"] = v0.gc_fraction(fasta, chrom, start, end, v0.FLANK)
-            if not str(row.get("length_is_lower_bound") or "").strip():
-                row["length_is_lower_bound"] = v0.inslen_is_lower_bound(row.get("inslen"))
-            if "coverage_ratio" not in row:
-                row["coverage_ratio"] = float("nan")
-    finally:
-        fasta.close()
+    """Fill context from ``arcsv2.context``. Blacklist stays 0."""
+    annotate_missing(rows, reference, gaps, segdups, simple_repeats)
 
 
 def sample_from_coverage_path(path: Path) -> str:

@@ -37,6 +37,14 @@ bash scripts/hpc/run_label.sh workflows/config/<your-label.yaml>
 python3 scripts/hpc/run_metrics.py --title "<name>" --out export/perf/<name> .snakemake/log/<start>.snakemake.log
 ```
 
+Clinical mode is the same controller with target `clinical_all` (calls, context, ML filter, VCF; no haplotypes):
+
+```bash
+bash scripts/hpc/run_label.sh workflows/config/<clinical.yaml> clinical_all
+```
+
+`workflows/config/label.clinical.example.yaml` is a two-sample Grace config. `cram:` takes a URL or a local BAM/CRAM. Leave `simple_repeats`, `segdups`, and `blacklist` empty, as in the ML2 configs, so the merge-filter leaves the calls unchanged. `context_gaps`, `context_segdups`, and `context_simple_repeats` are the BED files the dataset builder used for dataset_v1; only the context rule reads them.
+
 `run_metrics.py` writes `report.md` and `jobs.tsv` (SU, per-rule and
 per-chromosome time and memory, per-genome wall, queue wait). The benchmark
 and profiling scripts and the results so far are in the README section

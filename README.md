@@ -181,6 +181,14 @@ arcsv2 ml-predict --model model_v1 --calls merged.tab -o final.tab
 bash scripts/hpc/run_label.sh workflows/config/<your-label.yaml> [snakemake target or args]
 ```
 
+Clinical mode skips haplotypes and writes an ML-filtered VCF. `run_label.sh` already moves a target given after the config:
+
+```bash
+bash scripts/hpc/run_label.sh workflows/config/<clinical.yaml> clinical_all
+```
+
+Start from `workflows/config/label.clinical.example.yaml`. `cram:` is a remote CRAM URL or a local BAM/CRAM path. Leave `simple_repeats`, `segdups`, and `blacklist` empty, as in the ML2 configs, so the merge-filter leaves the calls unchanged. `context_gaps`, `context_segdups`, and `context_simple_repeats` are the BED files the dataset builder used for dataset_v1; only the context rule reads them.
+
 Start a config from `workflows/config/label.grace.example.yaml`:
 
 | Key | Grace value | Why |
@@ -197,7 +205,7 @@ Start a config from `workflows/config/label.grace.example.yaml`:
 | Profile | Use |
 |:--|:--|
 | `workflows/profiles/slurm` | Generic SLURM executor. No account, no partition. |
-| `workflows/profiles/slurm-grace` | Account `132702112504`, partition `medium` (1 day); `merge` and `dataset` use `short` (2 h). Jobs cap 200. |
+| `workflows/profiles/slurm-grace` | Account `132702112504`, partition `medium` (1 day); `merge`, `dataset`, and the clinical rules (`context`, `predict`, `vcf`) use `short` (2 h). Jobs cap 200. |
 | `workflows/profiles/slurm-faster` | Account `142702113847`, partition `cpu` (confirm with `sinfo` first). |
 
 **What `run_label.sh` does for you.**

@@ -65,6 +65,7 @@ FETCH_RUNTIME_MIN = 90
 MERGE_RUNTIME_MIN = 30
 DATASET_RUNTIME_MIN = 30
 COVERAGE_RUNTIME_MIN = 30
+CLINICAL_RUNTIME_MIN = 30
 
 
 def _cap(minutes, partition) -> int:
@@ -157,6 +158,42 @@ def coverage_flags() -> str:
     return " ".join(parts)
 
 
+def clinical_model() -> str:
+    return str(config.get("ml_model") or "export/ml2/test/final").strip()
+
+
+def require_clinical() -> None:
+    """Fail the DAG when clinical mode has no model or no feature BED.
+
+    The feature keys are ``context_gaps``, ``context_segdups``, and
+    ``context_simple_repeats``. ``simple_repeats`` / ``segdups`` / ``blacklist``
+    stay with ``merge_filter_bed_args`` so a clinical config can leave them
+    empty, matching the ML2 call tables.
+    """
+    missing = []
+    model = clinical_model()
+    manifest = model if model.endswith("manifest.json") else os.path.join(model, "manifest.json")
+    if not model or not os.path.isfile(manifest):
+        missing.append(f"ml_model ({model or 'unset'})")
+    for key in ("context_gaps", "context_segdups", "context_simple_repeats"):
+        if not str(config.get(key) or "").strip():
+            missing.append(key)
+    if missing:
+        raise ValueError(
+            "clinical mode needs a model manifest and context_gaps, context_segdups, "
+            "context_simple_repeats; missing " + ", ".join(missing)
+        )
+
+
+def context_calls(wildcards):
+    require_clinical()
+    return results(f"{wildcards.sample}/merged.tab")
+
+
+def context_coverage_args(wildcards, input) -> str:
+    return " ".join(f"--coverage {shlex.quote(str(path))}" for path in input.coverage)
+
+
 def merge_filter_bed_args():
     """Optional paper merge-filter BED flags from config (empty = skip).
 
@@ -218,9 +255,12 @@ rule fetch_region:
         export FETCH_BAM={output.bam:q}
         export FETCH_BAI={output.bai:q}
         export FETCH_HEADER=
+        # Header stays in the shell. Only the @HD line is exported (Linux limits one variable to 128 KB).
+        FETCH_ALL=$(samtools view -H -T "$FETCH_REFERENCE" "$FETCH_CRAM") || exit 1
         if [ "$FETCH_SORT" = auto ]; then
-            FETCH_HEADER=$(samtools view -H -T "$FETCH_REFERENCE" "$FETCH_CRAM" | awk '/^@HD/') || exit 1
+            FETCH_HEADER=$(printf '%s\n' "$FETCH_ALL" | awk '/^@HD/')
         fi
+        printf '%s\n' "$FETCH_ALL" | python -c 'import sys; sys.path.insert(0, "."); from workflows.fetch_region import check_reference_stdin; check_reference_stdin()'
         eval "$(python -c 'import sys; sys.path.insert(0, "."); from workflows.fetch_region import emit; emit()')"
         """
 
@@ -301,6 +341,85 @@ rule merge:
         _CONDA_ENV
     shell:
         "arcsv2 merge-filter {input.tabs:q} {params.beds} -o {output:q}"
+
+
+rule context:
+    """Context columns for the f2 model. Does not rewrite merged.tab.
+
+    PYTHONPATH=python loads this repo so an image built before ml-context still runs it.
+    """
+    input:
+        calls=context_calls,
+        coverage=lambda wildcards: expand(
+            results("{sample}/{chrom}/coverage.tsv"),
+            sample=wildcards.sample,
+            chrom=config["chroms"],
+        ),
+    output:
+        results("{sample}/context.tab"),
+    resources:
+        mem_mb=lambda wc, attempt: 4000 * attempt,
+        runtime=lambda wc, attempt: _cap(CLINICAL_RUNTIME_MIN * attempt, "short"),
+    params:
+        reference=config["reference"],
+        # Feature BEDs for dataset_v1. merge_filter_bed_args() keeps
+        # simple_repeats / segdups / blacklist, which stay empty in ML2.
+        gaps=config.get("context_gaps", ""),
+        segdups=config.get("context_segdups", ""),
+        simple_repeats=config.get("context_simple_repeats", ""),
+        coverage_flags=context_coverage_args,
+    conda:
+        _CONDA_ENV
+    shell:
+        "PYTHONPATH=python arcsv2 ml-context --calls {input.calls:q} "
+        "{params.coverage_flags} -R {params.reference:q} --gaps {params.gaps:q} "
+        "--segdups {params.segdups:q} --simple-repeats {params.simple_repeats:q} "
+        "-o {output:q}"
+
+
+rule predict:
+    input:
+        results("{sample}/context.tab"),
+    output:
+        results("{sample}/scored.tab"),
+    resources:
+        mem_mb=lambda wc, attempt: 4000 * attempt,
+        runtime=lambda wc, attempt: _cap(CLINICAL_RUNTIME_MIN * attempt, "short"),
+    params:
+        model=clinical_model(),
+    conda:
+        _CONDA_ENV
+    shell:
+        "PYTHONPATH=python arcsv2 ml-predict --model {params.model:q} "
+        "--calls {input:q} -o {output:q}"
+
+
+rule vcf:
+    input:
+        results("{sample}/scored.tab"),
+    output:
+        vcf=results("{sample}/{sample}.arcsv2.vcf.gz"),
+        tbi=results("{sample}/{sample}.arcsv2.vcf.gz.tbi"),
+    resources:
+        mem_mb=lambda wc, attempt: 4000 * attempt,
+        runtime=lambda wc, attempt: _cap(CLINICAL_RUNTIME_MIN * attempt, "short"),
+    params:
+        reference=config["reference"],
+        model=clinical_model(),
+    conda:
+        _CONDA_ENV
+    shell:
+        "PYTHONPATH=python arcsv2 ml-vcf --calls {input:q} --sample {wildcards.sample:q} "
+        "-R {params.reference:q} --model-name {params.model:q} -o {output.vcf:q}"
+
+
+rule clinical_all:
+    """Scored table and VCF for every sample. No haplotypes, labels, or dataset."""
+    input:
+        expand(results("{sample}/scored.tab"), sample=config["samples"]),
+        expand(results("{sample}/{sample}.arcsv2.vcf.gz"), sample=config["samples"]),
+        expand(results("{sample}/{sample}.arcsv2.vcf.gz.tbi"), sample=config["samples"]),
+
 
 rule index_haps:
     """Build one haplotype index, then reject a too-small or unloadable .mmi.

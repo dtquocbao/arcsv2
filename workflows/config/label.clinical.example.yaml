@@ -1,0 +1,61 @@
+# Clinical mode on Grace: 30x WGS to an ML-filtered VCF. No haplotypes.
+#
+#   bash scripts/hpc/run_label.sh workflows/config/label.clinical.example.yaml clinical_all
+#
+# cram: is a remote CRAM URL or a local BAM/CRAM path. Both are shown below.
+container: ""
+data_root: /scratch/user/dtquocbao/arcsv2/data
+results_dir: results_clinical
+labels_dir: labels_clinical
+reference: /scratch/user/dtquocbao/arcsv2/ref/GRCh38_full_analysis_set_plus_decoy_hla.fa
+# Two BED sets. simple_repeats, segdups, and blacklist stay empty, as in the
+# ML2 configs, so the merge-filter leaves the calls unchanged. context_gaps,
+# context_segdups, and context_simple_repeats are the files the dataset
+# builder used for dataset_v1. Only the context rule reads them.
+gaps: /scratch/user/dtquocbao/arcsv2/ref/gaps.bed
+simple_repeats: ""
+segdups: ""
+blacklist: ""
+context_gaps: /scratch/user/dtquocbao/arcsv2/ref/gaps.bed
+context_segdups: /scratch/user/dtquocbao/arcsv2/ref/segdups.bed
+context_simple_repeats: /scratch/user/dtquocbao/arcsv2/ref/simple_repeats.bed
+ml_model: export/ml2/test/final
+chroms:
+  - chr1
+  - chr2
+  - chr3
+  - chr4
+  - chr5
+  - chr6
+  - chr7
+  - chr8
+  - chr9
+  - chr10
+  - chr11
+  - chr12
+  - chr13
+  - chr14
+  - chr15
+  - chr16
+  - chr17
+  - chr18
+  - chr19
+  - chr20
+  - chr21
+  - chr22
+  - chrX
+samples:
+  - HG01884
+  - NA19700
+cram:
+  # Remote CRAM. fetch_region streams it through the Grace proxy.
+  HG01884: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3988940/HG01884.final.cram
+  # Local BAM or CRAM. Same key.
+  NA19700: /scratch/user/dtquocbao/arcsv2/data/samples/NA19700/reads/NA19700.bam
+call_threads: 2
+call_mem_mb: 15000
+call_min_per_mb: 2.0
+label_threads: 4
+label_mem_mb: 30000
+threads: 4
+fetch_sort: auto
