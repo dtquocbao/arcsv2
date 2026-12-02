@@ -165,7 +165,7 @@ arcsv2 ml-predict --model model_v1 --calls merged.tab -o final.tab
 ## Running on Grace (SLURM)
 
 **The image.** Images are built on a laptop and pulled on Grace, never built there.
-- **Tags:** `ghcr.io/dtquocbao/arcsv2:<tag>`. `pull_sif.sh` and `run_label.sh` default to 1.7.3; 1.7.5 is the latest validated image. 1.6.1 is the frozen caller-v1 baseline, and every 1.7.x image gives byte-identical output to it.
+- **Tags:** `ghcr.io/dtquocbao/arcsv2:<tag>`. `pull_sif.sh` and `run_label.sh` default to 1.7.5. 1.6.1 is the frozen caller-v1 baseline, and every 1.7.x image gives byte-identical output to it.
 - **Private package:** pull with a token on a compute node.
   ```bash
   cd $SCRATCH/arcsv2/repo

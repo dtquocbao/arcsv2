@@ -12,6 +12,9 @@
 #   bash scripts/hpc/perf_bench_pilot.sh report
 #
 # Cost: about 3 x 21 SU expected (about 160 SU at the old settings).
+#
+# Refuses to start when data/results_<tag> or data/labels_<tag> already
+# exists, because Snakemake would reuse those outputs. PERF_FORCE=1 overrides.
 
 set -euo pipefail
 ROOT="${SCRATCH}/arcsv2"
@@ -25,6 +28,18 @@ cd "${REPO}"
 case "${1:-}" in
 submit)
   [[ -f "${BASE_CFG}" ]] || { echo "missing ${BASE_CFG}" >&2; exit 1; }
+  blocked=0
+  for kind in results labels; do
+    d="${ROOT}/data/${kind}_${TAG}"
+    if [[ -e "${d}" ]]; then
+      echo "${d} already exists. Snakemake would reuse those outputs and the timing would be wrong." >&2
+      blocked=1
+    fi
+  done
+  if [[ "${blocked}" -eq 1 && "${PERF_FORCE:-}" != "1" ]]; then
+    echo "Pick a new PERF_TAG. Set PERF_FORCE=1 to reuse these directories." >&2
+    exit 1
+  fi
   # Same samples, refs, BEDs and URLs as the pilot; new output dirs and the
   # new resource keys. Old call sizing keys are dropped.
   grep -v -E '^(results_dir|labels_dir|mem_mb_floor|call_threads|call_mem_mb|threads|label_threads|label_mem_mb|call_min_per_mb):' \

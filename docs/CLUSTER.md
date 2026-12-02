@@ -9,7 +9,7 @@ as a fallback alias on sites that provide it. On Grace the binary is
 
 | Tag on GHCR | Meaning |
 |:--|:--|
-| `ghcr.io/dtquocbao/arcsv2:1.7.3` | Current default (`pull_sif.sh`, `run_label.sh`). Same calls as 1.6.1, about 5× cheaper on Grace |
+| `ghcr.io/dtquocbao/arcsv2:1.7.5` | Current default (`pull_sif.sh`, `run_label.sh`). Same calls as 1.6.1, about 5× cheaper on Grace |
 | `ghcr.io/dtquocbao/arcsv2:1.7.4` | Adds the genotype speed-ups; being validated |
 | `ghcr.io/dtquocbao/arcsv2:1.7.0`–`1.7.2` | Earlier performance images |
 | `ghcr.io/dtquocbao/arcsv2:1.6.1` | Frozen caller-v1.6.1 (git tag `caller-v1.6.1`), the golden baseline |
@@ -51,9 +51,9 @@ module load WebProxy
 export SINGULARITY_CACHEDIR=$TMPDIR/.singularity
 mkdir -p "$SINGULARITY_CACHEDIR" $SCRATCH/arcsv2/sif
 cd $SCRATCH/arcsv2/sif
-singularity pull arcsv2_1.7.3.sif docker://ghcr.io/dtquocbao/arcsv2:1.7.3
-singularity exec arcsv2_1.7.3.sif arcsv2 --version
-singularity exec arcsv2_1.7.3.sif python -c "import arcsv2_native; print(\"native ok\")"
+singularity pull arcsv2_1.7.5.sif docker://ghcr.io/dtquocbao/arcsv2:1.7.5
+singularity exec arcsv2_1.7.5.sif arcsv2 --version
+singularity exec arcsv2_1.7.5.sif python -c "import arcsv2_native; print(\"native ok\")"
 '
 ```
 
@@ -67,7 +67,7 @@ sbatch -D $SCRATCH/arcsv2/logs /path/to/arcsv2/scripts/hpc/pull_sif.sbatch
 Light re-check later (login node OK):
 
 ```bash
-export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.3.sif
+export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.5.sif
 bash /path/to/arcsv2/scripts/hpc/smoke_sif.sh
 ```
 
@@ -90,7 +90,7 @@ Or skip building and `singularity pull` the GHCR tag as above.
 Smoke-test:
 
 ```bash
-singularity exec arcsv2_1.7.3.sif arcsv2 --version
+singularity exec arcsv2_1.7.5.sif arcsv2 --version
 ```
 
 ## 2. Data layout on the cluster
@@ -123,7 +123,7 @@ files. Use Aspera when you have a key. Otherwise `samtools view` after
 srun -A 132702112504 -p short -c 4 --mem=16G -t 04:00:00 --pty bash
 module load WebProxy
 export http_proxy=http://10.73.132.63:8080 https_proxy=http://10.73.132.63:8080
-export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.3.sif
+export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.5.sif
 DEST=$SCRATCH/arcsv2/data/samples/HG01884/reads
 mkdir -p "$DEST"
 singularity exec "$ARCSV2_SIF" samtools view -C \
@@ -160,7 +160,7 @@ You should see jobs with `--mem`, `--cpus-per-task`, and `--time` derived from
 ## 4. Submit whole-genome labeling
 
 ```bash
-export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.3.sif
+export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.5.sif
 # Snakemake 8 may say "apptainer"; point it at Grace's singularity binary:
 export APPTAINER_CMD="${APPTAINER_CMD:-singularity}"
 export SINGULARITY_CMD="${SINGULARITY_CMD:-singularity}"
@@ -208,7 +208,7 @@ Status table: `…/results/batch1/batch_status.tsv` (see U4).
 ## 6. Checklist for new lab members
 
 1. Module load / PATH: `snakemake`, `sbatch`, **`singularity`**.
-2. Pull `arcsv2_1.7.3.sif` from GHCR **on a compute node** with `WebProxy` (Grace).
+2. Pull `arcsv2_1.7.5.sif` from GHCR **on a compute node** with `WebProxy` (Grace).
 3. Fill `label.yaml` (`reference`, `gaps`, `cram` dict, `samples`, `chroms`).
 4. Run `scripts/cluster_dryrun.sh` or `snakemake -n` with your config.
 5. Submit with `--jobs` capped to your fair-share; keep mem/cores ≤ ~7.5 GB/core on Grace to avoid extra SU charges.

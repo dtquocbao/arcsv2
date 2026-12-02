@@ -10,15 +10,15 @@
 # Or: sbatch scripts/hpc/pull_sif.sbatch
 #
 # Env overrides:
-#   ARCSV2_GHCR   default ghcr.io/dtquocbao/arcsv2:1.7.3
+#   ARCSV2_GHCR   default ghcr.io/dtquocbao/arcsv2:1.7.5
 #   ARCSV2_SIFDIR default $SCRATCH/arcsv2/sif
-#   ARCSV2_SIF    default $ARCSV2_SIFDIR/arcsv2_1.7.3.sif
+#   ARCSV2_SIF    default $ARCSV2_SIFDIR/arcsv2_1.7.5.sif
 #   GHCR_TOKEN    if set, used only as the docker:// pull password. Never printed.
 set -euo pipefail
 
-ARCSV2_GHCR="${ARCSV2_GHCR:-ghcr.io/dtquocbao/arcsv2:1.7.3}"
+ARCSV2_GHCR="${ARCSV2_GHCR:-ghcr.io/dtquocbao/arcsv2:1.7.5}"
 ARCSV2_SIFDIR="${ARCSV2_SIFDIR:-${SCRATCH:?SCRATCH unset}/arcsv2/sif}"
-ARCSV2_SIF="${ARCSV2_SIF:-${ARCSV2_SIFDIR}/arcsv2_1.7.3.sif}"
+ARCSV2_SIF="${ARCSV2_SIF:-${ARCSV2_SIFDIR}/arcsv2_1.7.5.sif}"
 
 # Prefer singularity (Grace); fall back to apptainer only if needed.
 if command -v singularity >/dev/null 2>&1; then
