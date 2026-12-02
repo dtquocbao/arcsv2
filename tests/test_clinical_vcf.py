@@ -69,6 +69,54 @@ def test_scored_table_sets_filter_and_sorts(tmp_path: Path):
     assert "MLCLASS" not in plain.split("\t")[7]
 
 
+def _info_value(line: str, key: str) -> str:
+    info = line.split("\t")[7]
+    for part in info.split(";"):
+        name, _, value = part.partition("=")
+        if name == key:
+            return value
+    raise AssertionError(f"{key} missing from {info}")
+
+
+def _scored_insertion_table(tmp_path: Path) -> Path:
+    ins = _row(
+        id="ins",
+        minbp="876273",
+        maxbp="876273",
+        svtype="INS",
+        inslen="40",
+        ml_pass="1",
+        ml_prob="NA",
+        sv_class="insertion",
+    )
+    deletion = _row(id="del", minbp="1000", maxbp="1500", ml_pass="1", ml_prob="0.900000", sv_class="deletion")
+    path = tmp_path / "scored.vcf"
+    write_vcf([ins, deletion], path, "HG1", [("chr1", 248956422)])
+    return path
+
+
+def test_zero_length_insertion_end_equals_pos(tmp_path: Path):
+    """A zero-length span is 0-based on both ends; VCF POS is 1-based, so END must rise to POS."""
+    path = _scored_insertion_table(tmp_path)
+    body = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+    by_id = {line.split("\t")[2]: line for line in body}
+    ins_pos = int(by_id["ins"].split("\t")[1])
+    assert int(_info_value(by_id["ins"], "END")) == ins_pos == 876274
+    del_pos = int(by_id["del"].split("\t")[1])
+    assert int(_info_value(by_id["del"], "END")) == 1500
+    assert del_pos == 1001
+
+
+def test_zero_length_insertion_pysam_has_no_end_warning(tmp_path: Path, capfd):
+    pysam = pytest.importorskip("pysam")
+    path = _scored_insertion_table(tmp_path)
+    with pysam.VariantFile(str(path)) as handle:
+        records = list(handle.fetch())
+    assert "END is smaller than POS" not in capfd.readouterr().err
+    got = next(rec for rec in records if rec.id == "ins")
+    assert got.stop >= got.start
+
+
 def test_vcf_gz_roundtrip(tmp_path: Path):
     pysam = pytest.importorskip("pysam")
     rows = [

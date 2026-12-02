@@ -114,7 +114,10 @@ def _info(row: dict[str, str], svtype: str) -> str:
             svlen = affected
     else:
         svlen = affected
-    end = int(row.get("maxbp") or row.get("minbp") or 0)
+    # POS is 1-based. maxbp is the 0-based caller coordinate, so a zero-length
+    # span (an insertion, minbp == maxbp) would otherwise set END one below POS.
+    pos = int(row["minbp"]) + 1
+    end = max(int(row.get("maxbp") or row.get("minbp") or 0), pos)
     cipos = _ci_pair(row.get("bp_uncertainty"), 0)
     ciend = _ci_pair(row.get("bp_uncertainty"), -1)
     fields = [
