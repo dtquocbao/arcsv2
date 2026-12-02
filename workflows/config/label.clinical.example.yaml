@@ -8,13 +8,13 @@ data_root: /scratch/user/dtquocbao/arcsv2/data
 results_dir: results_clinical
 labels_dir: labels_clinical
 reference: /scratch/user/dtquocbao/arcsv2/ref/GRCh38_full_analysis_set_plus_decoy_hla.fa
-# Two BED sets. simple_repeats, segdups, and blacklist stay empty, as in the
-# ML2 configs, so the merge-filter leaves the calls unchanged. context_gaps,
-# context_segdups, and context_simple_repeats are the files the dataset
-# builder used for dataset_v1. Only the context rule reads them.
+# Two BED sets. simple_repeats and segdups match the ML2 configs: the full
+# paper merge-filter, with blacklist off, so the calls match what the model
+# was trained on. context_gaps, context_segdups, and context_simple_repeats
+# are the BEDs for the model's features. In this setup they are the same files.
 gaps: /scratch/user/dtquocbao/arcsv2/ref/gaps.bed
-simple_repeats: ""
-segdups: ""
+simple_repeats: /scratch/user/dtquocbao/arcsv2/ref/simple_repeats.bed
+segdups: /scratch/user/dtquocbao/arcsv2/ref/segdups.bed
 blacklist: ""
 context_gaps: /scratch/user/dtquocbao/arcsv2/ref/gaps.bed
 context_segdups: /scratch/user/dtquocbao/arcsv2/ref/segdups.bed

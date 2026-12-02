@@ -187,7 +187,7 @@ Clinical mode skips haplotypes and writes an ML-filtered VCF. `run_label.sh` alr
 bash scripts/hpc/run_label.sh workflows/config/<clinical.yaml> clinical_all
 ```
 
-Start from `workflows/config/label.clinical.example.yaml`. `cram:` is a remote CRAM URL or a local BAM/CRAM path. Leave `simple_repeats`, `segdups`, and `blacklist` empty, as in the ML2 configs, so the merge-filter leaves the calls unchanged. `context_gaps`, `context_segdups`, and `context_simple_repeats` are the BED files the dataset builder used for dataset_v1; only the context rule reads them.
+Start from `workflows/config/label.clinical.example.yaml`. `cram:` is a remote CRAM URL or a local BAM/CRAM path. Set `simple_repeats` and `segdups` as in the ML2 configs (the full paper merge-filter, with `blacklist` empty) so the calls match what the model was trained on. `context_gaps`, `context_segdups`, and `context_simple_repeats` are the BEDs for the model's features; in this setup they are the same files, and only the context rule reads them.
 
 Start a config from `workflows/config/label.grace.example.yaml`:
 

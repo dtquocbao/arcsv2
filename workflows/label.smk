@@ -166,9 +166,8 @@ def require_clinical() -> None:
     """Fail the DAG when clinical mode has no model or no feature BED.
 
     The feature keys are ``context_gaps``, ``context_segdups``, and
-    ``context_simple_repeats``. ``simple_repeats`` / ``segdups`` / ``blacklist``
-    stay with ``merge_filter_bed_args`` so a clinical config can leave them
-    empty, matching the ML2 call tables.
+    ``context_simple_repeats``. Merge-filter still uses ``simple_repeats``,
+    ``segdups``, and ``blacklist`` through ``merge_filter_bed_args``.
     """
     missing = []
     model = clinical_model()
@@ -362,8 +361,8 @@ rule context:
         runtime=lambda wc, attempt: _cap(CLINICAL_RUNTIME_MIN * attempt, "short"),
     params:
         reference=config["reference"],
-        # Feature BEDs for dataset_v1. merge_filter_bed_args() keeps
-        # simple_repeats / segdups / blacklist, which stay empty in ML2.
+        # Feature BEDs for the model. merge_filter_bed_args() reads
+        # simple_repeats / segdups / blacklist on its own.
         gaps=config.get("context_gaps", ""),
         segdups=config.get("context_segdups", ""),
         simple_repeats=config.get("context_simple_repeats", ""),
