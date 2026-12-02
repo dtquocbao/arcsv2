@@ -247,14 +247,24 @@ Per rule in perf9 (SU per genome):
 | 1.7.3 | 3,790 | 1,631 | 508 | 363 |
 | 1.7.5 code | 1,156 | **570** | **281** | **197** |
 
-**Throughput.** Ten test genomes in one controller (`perf_throughput.sh`, image 1.7.1) took 1 h 47 min, with no failed or retried jobs. The same ten took 4.3–7.5 h per batch during ML2. A 20-genome run on 1.7.5 is in progress.
+**Throughput and worst cases** (`perf_throughput.sh`, image 1.7.5; every output byte-identical to ML2):
+
+| Run | Genomes | Wall, first job to last | SU per genome | Slowest call | Failed / retried |
+|:--|--:|--:|--:|--:|--:|
+| thru3: the 20 frozen test genomes in one controller | 20 | 1 h 35 min | 5.4 | 12 min | 0 / 0 |
+| outl1: the two most expensive ML2 genomes (NA21106, HG03270) | 2 | 41 min | 9.8 | 24 min | 0 / 0 |
+
+During ML2 a batch of 10 genomes took 4.3–7.5 h, and NA21106 and HG03270 cost 141 and 169 SU, with chr2 calls of 310 and 423 min. thru3 peaked at 120 running jobs, the cap, and 223 cores; queue waits were at most 28 s.
+
+**Cost per 30x clinical sample.** A clinical sample skips labelling and the haplotype index (about 0.7 SU), so it costs about 5.4 CPU-hours: call 3.54, region download 1.32, coverage 0.52, merge 0.01. That is about $0.27–0.54 at $0.05–0.10 per CPU-hour.
 
 **Cost at scale.**
 
 | | SU or CPU-hours per genome | 10,000 genomes |
 |:--|--:|--:|
 | ML2 (start) | 53–64 | about 640k SU |
-| Now | about 6 | about 60k SU |
+| Now, training sample (with labelling) | about 6 | about 60k SU |
+| Now, clinical sample (no labelling) | about 5.4 | about 54k SU |
 
 On Grace's billing SU and CPU-hours are about the same now, because jobs ask for no more memory than their cores come with. Counting only cores actually used, the saving is about 2.5×, not 9×: much of the original cost was memory billed as extra cores.
 
