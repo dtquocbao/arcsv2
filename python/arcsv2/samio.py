@@ -555,6 +555,8 @@ def load_region(
     """
     cfg = cfg or CallConfig()
     lower = path.lower()
+    if lower.endswith(".cram") and not reference:
+        raise ValueError("CRAM input requires a reference FASTA")
     if (
         cfg.engine == "rust"
         and (lower.endswith(".bam") or lower.endswith(".cram"))
@@ -589,7 +591,7 @@ def load_region(
         return len(pairs_soa) if pairs_soa is not None else len(pairs_list)
 
     def take(read: SamRead) -> None:
-        nonlocal chrom_name, chrom_end
+        nonlocal chrom_name, chrom_end, clips
         chrom_name = chrom_name or read.rname
         chrom_end = max(chrom_end, _aligned_end(read))
         sa = read.tags.get("SA", "")

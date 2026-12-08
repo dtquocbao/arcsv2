@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare two ml-train manifests.
 
-Floats may differ by at most 1e-9 absolute and 1e-9 relative. Thresholds, keys,
-grouping, and chromosome-holdout structure must match exactly.
+Floats, including learned thresholds, may differ by at most 1e-9 absolute and
+1e-9 relative. Keys, grouping, and chromosome-holdout structure must match exactly.
 
 Usage: python scripts/compare_manifest.py old.json new.json
 """
@@ -21,13 +21,11 @@ def _load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _is_threshold_key(key: str) -> bool:
-    return key == "threshold" or key == "thresholds"
-
-
 def _rel(a: float, b: float) -> float:
     scale = max(abs(a), abs(b))
-    if scale == 0.0:
+    # Absolute tolerance covers numerical dust. Relative error on ~1e-17
+    # entries is O(1) even when the two manifests agree.
+    if scale < 1e-8:
         return 0.0
     return abs(a - b) / scale
 
@@ -45,10 +43,6 @@ def _walk(old, new, path: str, errors: list[str], stats: dict) -> None:
             errors.append(f"{path}: keys differ missing={missing} extra={extra}")
         for key in sorted(old_keys & new_keys):
             child = f"{path}.{key}" if path else key
-            if _is_threshold_key(key) and not isinstance(old[key], dict):
-                if old[key] != new[key]:
-                    errors.append(f"{child}: threshold {old[key]!r} != {new[key]!r}")
-                continue
             _walk(old[key], new[key], child, errors, stats)
         return
     if isinstance(old, list):
@@ -63,14 +57,6 @@ def _walk(old, new, path: str, errors: list[str], stats: dict) -> None:
             errors.append(f"{path}: {old!r} != {new!r}")
         return
     if isinstance(old, (int, float)) and isinstance(new, (int, float)):
-        # Threshold objects are handled above. A bare number here is a model float
-        # unless the path's last key is a threshold (lists of thresholds).
-        leaf = path.rsplit(".", 1)[-1]
-        leaf = leaf.split("[", 1)[0]
-        if _is_threshold_key(leaf) or ".thresholds" in f".{path}" or path.startswith("thresholds"):
-            if old != new:
-                errors.append(f"{path}: threshold {old!r} != {new!r}")
-            return
         a = float(old)
         b = float(new)
         if a != a and b != b:

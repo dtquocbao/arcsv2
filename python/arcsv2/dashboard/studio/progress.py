@@ -5,15 +5,13 @@ from __future__ import annotations
 import json
 import os
 import signal
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from arcsv2.atomic_io import atomic_write_json, atomic_write_text
-from arcsv2.dashboard.studio import jobs
 from arcsv2.dashboard import data as dash_data
-
+from arcsv2.dashboard.studio import jobs
 
 STAGES = ("pending", "extract", "call", "merge", "qc", "done", "failed", "cancelled")
 

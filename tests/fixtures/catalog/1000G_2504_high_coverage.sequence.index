@@ -1,0 +1,4 @@
+#ENA_FILE_PATH	MD5SUM	RUN_ID	STUDY_ID	STUDY_NAME	CENTER_NAME	SUBMISSION_ID	SUBMISSION_DATE	SAMPLE_ID	SAMPLE_NAME	POPULATION
+s3://example/ONLY1KGP.final.cram	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	ERR0000001	PRJ	study	center	sub	2020-01-01	S1	ONLY1KGP	CEU
+s3://example/HG00438.final.cram	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb	ERR3231111	PRJ	study	center	sub	2020-01-01	S2	HG00438	CEU
+s3://example/NA12718.final.cram	cccccccccccccccccccccccccccccccc	ERR0000003	PRJ	study	center	sub	2020-01-01	S3	NA12718	CEU

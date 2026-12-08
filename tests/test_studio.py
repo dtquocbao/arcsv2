@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pandas as pd
-
 from arcsv2.dashboard import data
 from arcsv2.dashboard.studio import checks, jobs
 

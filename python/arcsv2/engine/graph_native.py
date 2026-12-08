@@ -8,7 +8,6 @@ import numpy as np
 
 from arcsv2.config import CallConfig
 from arcsv2.engine.graph import (
-    KIND_PE,
     Block,
     Edge,
     EdgeReadStore,

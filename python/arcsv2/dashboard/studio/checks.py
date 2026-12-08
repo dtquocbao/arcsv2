@@ -119,7 +119,12 @@ def check_disk(data_root: Path) -> CheckResult:
 
 
 def check_reference(data_root: Path) -> CheckResult:
-    from arcsv2.run import GRCH38_MAX_FA_BYTES, GRCH38_MIN_FA_BYTES, GRCH38_REF_NAME, default_cache_dir
+    from arcsv2.run import (
+        GRCH38_MAX_FA_BYTES,
+        GRCH38_MIN_FA_BYTES,
+        GRCH38_REF_NAME,
+        default_cache_dir,
+    )
 
     candidates = [
         data_root / "ref" / GRCH38_REF_NAME,

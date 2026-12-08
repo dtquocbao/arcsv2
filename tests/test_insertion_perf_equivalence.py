@@ -428,11 +428,14 @@ def test_publish_ps1_requires_version_tag():
     text = (ROOT / "scripts" / "publish_ghcr.ps1").read_text(encoding="utf-8")
     assert '"1.6.1"' not in text
     assert "VERSION_TAG is required" in text
+    exe = shutil.which("powershell") or shutil.which("pwsh")
+    if exe is None:
+        pytest.skip("powershell is not installed")
     env = dict(os.environ)
     env.pop("VERSION_TAG", None)
     proc = subprocess.run(
         [
-            "powershell",
+            exe,
             "-NoProfile",
             "-File",
             str(ROOT / "scripts" / "publish_ghcr.ps1"),

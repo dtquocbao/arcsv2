@@ -52,6 +52,8 @@ workflows/config/label.auto.yaml
 
 # Local catalog cache if someone points --dest at the repo
 catalog/
+!tests/fixtures/catalog/
+!tests/fixtures/catalog/**
 manifest.lock.json
 
 # Ephemeral dry-run fixtures (cluster_dryrun / pytest smoke)

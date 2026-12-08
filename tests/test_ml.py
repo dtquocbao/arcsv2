@@ -194,6 +194,7 @@ def test_vcf_simple_del_has_ci_and_format(tmp_path):
     assert "IMPRECISE" in lines[0]
     assert "0/1:4:8:20:5" in lines[0]
     assert any("SVTYPE=BND" in line for line in lines[1:])
+    pytest.importorskip("pysam")
     gz = write_vcf_gz([row], tmp_path / "arcsv_out.vcf.gz", "HG1", [("chr1", 100000)])
     assert gz.is_file()
     tbi = Path(str(gz) + ".tbi")

@@ -229,6 +229,17 @@ def _center_components(matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     comps = np.zeros((2, matrix.shape[1]))
     n = min(2, vt.shape[0])
     comps[:n] = vt[:n]
+    # SVD sign is arbitrary and the largest-entry rule picks different indexes
+    # when two BLAS builds disagree about which large loading is biggest.
+    # Pin each component by its first entry that is clearly nonzero.
+    for i in range(n):
+        row = comps[i]
+        for value in row:
+            if abs(value) <= 1e-8:
+                continue
+            if value < 0:
+                comps[i] = -row
+            break
     return mean, comps
 
 
