@@ -12,6 +12,8 @@ from workflows.fetch_region import (
     reference_mismatch,
 )
 
+import arcsv2.fetch as fetch
+
 ROOT = Path(__file__).resolve().parents[1]
 
 _PATHS = dict(
@@ -146,3 +148,10 @@ def test_reference_check_matches_chr1_length():
     missing = reference_mismatch(_sq_header(248956422, drop="chrX"), fai)
     assert missing is not None
     assert "missing chrX" in missing
+
+
+def test_workflow_reexports_package_fetch():
+    assert build_fetch_shell is fetch.build_fetch_shell
+    assert fetch_log_line is fetch.fetch_log_line
+    assert header_sort_order is fetch.header_sort_order
+    assert reference_mismatch is fetch.reference_mismatch

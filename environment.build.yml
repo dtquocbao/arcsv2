@@ -1,0 +1,18 @@
+# Build stage for Dockerfile.caller. Toolchain only; nothing here is in the runtime image.
+name: arcsv2-build
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - rust
+  - maturin>=1.7
+  - compilers
+  - binutils
+  - pkg-config
+  - openssl
+  - clangdev
+  - libclang
+  - patchelf
+  - pip
+  - setuptools>=68
+  - wheel

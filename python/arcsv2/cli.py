@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import typer
@@ -16,13 +18,41 @@ app = typer.Typer(add_completion=False, no_args_is_help=True)
 
 def version_callback(value: bool) -> None:
     if value:
-        typer.echo(__version__)
+        image_version = os.environ.get("ARCSV2_VERSION", "").strip()
+        typer.echo(image_version if image_version else __version__)
         raise typer.Exit()
 
 
+_CALLER_EXCLUDED = frozenset({"dashboard", "mmi-validate"})
+
+
+def _refuse_caller_edition(ctx: typer.Context) -> None:
+    """Exit 2 for ML, label, and dashboard commands in the caller image.
+
+    ``--help`` still lists them. The commands stay registered so the message
+    is this text rather than an ImportError from a missing ML package.
+    """
+    if os.environ.get("ARCSV2_EDITION", "").strip() != "caller":
+        return
+    if any(arg in {"-h", "--help"} for arg in sys.argv[1:]):
+        return
+    command = ctx.invoked_subcommand or ""
+    if not command.startswith("ml-") and command not in _CALLER_EXCLUDED:
+        return
+    typer.echo(
+        f"{command} is not included in the arcsv2-caller image; use ghcr.io/dtquocbao/arcsv2",
+        err=True,
+    )
+    raise typer.Exit(code=2)
+
+
 @app.callback()
-def main(version: bool = typer.Option(False, "--version", callback=version_callback, is_eager=True)) -> None:
+def main(
+    ctx: typer.Context,
+    version: bool = typer.Option(False, "--version", callback=version_callback, is_eager=True),
+) -> None:
     """ARC-SV2 structural-variant caller."""
+    _refuse_caller_edition(ctx)
 
 
 @app.command("call")
@@ -137,6 +167,22 @@ def run_cmd(
     out: Path = typer.Option(..., "--out", "-o", help="Output directory (sample subfolder created)"),
     chroms: str = typer.Option("", "--chroms", help="Comma/space list; default = primary autosomes + chrX"),
     threads: str = typer.Option("auto", "--threads", help="Thread count or auto"),
+    jobs: int = typer.Option(0, "--jobs", help="Chromosome jobs. 0 lets resolve_jobs choose."),
+    fetch_sort: str = typer.Option(
+        "auto",
+        "--fetch-sort",
+        help="auto slices a coordinate-sorted CRAM; always sorts; never sorts.",
+    ),
+    keep_work: bool = typer.Option(False, "--keep-work", help="Keep per-chromosome BAMs under _work/"),
+    gaps: Path | None = typer.Option(None, "--gaps", "-G", help="Gap BED. Default: beside the reference, or the bundled GRCh38 gaps."),
+    simple_repeats: Path | None = typer.Option(None, "--simple-repeats"),
+    segdups: Path | None = typer.Option(None, "--segdups"),
+    blacklist: Path | None = typer.Option(None, "--blacklist"),
+    no_paper_filter: bool = typer.Option(
+        False,
+        "--no-paper-filter",
+        help="Merge on gaps only. Default on GRCh38 is simple_repeats + segdups, blacklist off.",
+    ),
     seed: int = typer.Option(204178949, "--seed"),
     engine: str = typer.Option("rust", "--engine", help="rust or python"),
     debug: bool = typer.Option(False, "--debug", help="Show Python traceback on failure"),
@@ -144,6 +190,8 @@ def run_cmd(
     """Whole-sample SV calling: extract chromosomes, call, merge-filter, summarize."""
     if engine not in ("python", "rust"):
         raise typer.BadParameter("--engine must be python or rust")
+    if jobs < 0:
+        raise typer.BadParameter("--jobs must be 0 (auto) or a positive count")
     from arcsv2.input_checks import InputCheckError
     from arcsv2.run import print_run_summary, run_sample
 
@@ -154,6 +202,14 @@ def run_cmd(
             out_dir=out,
             chroms=chroms or None,
             threads=threads,
+            jobs=jobs or None,
+            fetch_sort=fetch_sort,
+            keep_work=keep_work,
+            gaps=gaps,
+            simple_repeats=simple_repeats,
+            segdups=segdups,
+            blacklist=blacklist,
+            paper_filter=False if no_paper_filter else None,
             seed=seed,
             engine=engine,
         )
@@ -175,6 +231,14 @@ def batch_cmd(
     reference: str = typer.Option("GRCh38", "--reference", "-R", help="Default reference when manifest omits it"),
     chroms: str = typer.Option("", "--chroms", help="Chromosome list (default primary + chrX)"),
     threads: str = typer.Option("auto", "--threads"),
+    jobs: int = typer.Option(0, "--jobs", help="Chromosome jobs. 0 lets resolve_jobs choose."),
+    fetch_sort: str = typer.Option("auto", "--fetch-sort"),
+    keep_work: bool = typer.Option(False, "--keep-work"),
+    gaps: Path | None = typer.Option(None, "--gaps", "-G"),
+    simple_repeats: Path | None = typer.Option(None, "--simple-repeats"),
+    segdups: Path | None = typer.Option(None, "--segdups"),
+    blacklist: Path | None = typer.Option(None, "--blacklist"),
+    no_paper_filter: bool = typer.Option(False, "--no-paper-filter"),
     seed: int = typer.Option(204178949, "--seed"),
     engine: str = typer.Option("rust", "--engine"),
     retries: int = typer.Option(3, "--retries", help="Retries per sample for transient errors"),
@@ -191,6 +255,14 @@ def batch_cmd(
             reference_default=reference,
             chroms=chroms or None,
             threads=threads,
+            jobs=jobs or None,
+            fetch_sort=fetch_sort,
+            keep_work=keep_work,
+            gaps=gaps,
+            simple_repeats=simple_repeats,
+            segdups=segdups,
+            blacklist=blacklist,
+            paper_filter=False if no_paper_filter else None,
             seed=seed,
             engine=engine,
             max_retries=retries,
@@ -221,58 +293,18 @@ def merge_filter_cmd(
     gaps: Path | None = typer.Option(None, "--gaps"),
 ) -> None:
     """Apply the paper merge-filter (§4.9) to one or more call tables."""
-    from arcsv2.config import OUTPUT_COLUMNS
-    from arcsv2.merge_filter import inslen_is_lower_bound, merge_calls, passes_filter
+    from arcsv2.merge_filter import filter_and_merge, write_merged_table
 
-    repeat_iv = read_bed_by_chrom(simple_repeats) if simple_repeats and simple_repeats.is_file() else {}
-    segdup_iv = read_bed_by_chrom(segdups) if segdups and segdups.is_file() else {}
-    black_iv = read_bed_by_chrom(blacklist) if blacklist and blacklist.is_file() else {}
-    gap_iv = read_bed_by_chrom(gaps) if gaps and gaps.is_file() else {}
-
-    records = []
-    for table in tables:
-        lines = table.read_text(encoding="utf-8").splitlines()
-        if not lines:
-            continue
-        header = lines[0].split("\t")
-        for line in lines[1:]:
-            row = dict(zip(header, line.split("\t")))
-            start = int(row["minbp"])
-            end = int(row["maxbp"])
-            affected = int(float(row["len_affected"]))
-            chrom = row["chrom"]
-            ok, _reason = passes_filter(
-                start,
-                end,
-                affected,
-                simple_repeats=repeat_iv.get(chrom, []),
-                segdups=segdup_iv.get(chrom, []),
-                blacklist=black_iv.get(chrom, []),
-                gaps=gap_iv.get(chrom, []),
-                min_affected=min_size,
-                length_is_lower_bound=inslen_is_lower_bound(row.get("inslen")),
-            )
-            if not ok:
-                continue
-            records.append(
-                {
-                    "chrom": row["chrom"],
-                    "start": start,
-                    "end": end,
-                    "sv_class": row.get("complextype") if row.get("complextype") not in ("", "NA") else row.get("svtype"),
-                    "gt": row.get("gt", "HET"),
-                    "sample": table.parent.name,
-                    "row": row,
-                }
-            )
-    merged = merge_calls(records, n_samples=max(1, len(tables)))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write("\t".join(OUTPUT_COLUMNS) + "\n")
-        for rec in merged:
-            row = dict(rec["row"])
-            row["af"] = f"{rec['allele_frequency']:.6f}"
-            handle.write("\t".join(row.get(col, "NA") for col in OUTPUT_COLUMNS) + "\n")
+    merged = filter_and_merge(
+        tables,
+        simple_repeats=simple_repeats,
+        segdups=segdups,
+        blacklist=blacklist,
+        gaps=gaps,
+        min_size=min_size,
+        sample_mode="per_table",
+    )
+    write_merged_table(merged, out)
     typer.echo(f"wrote {len(merged)} merged calls to {out}")
 
 

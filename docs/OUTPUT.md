@@ -7,8 +7,9 @@
 | `arcsv_out.tab` | Canonical ARC-SV call table (golden / parity artifact) |
 | `arcsv_out.vcf.gz` + `.tbi` | VCF 4.2 view of the **same** calls |
 
-The `.tab` is byte-stable for golden checks. The VCF is derived from it and may
-gain INFO/FORMAT fields over time without changing the table.
+The `.tab` is byte-stable for golden checks. As in the original ARC-SV, the `.tab`
+is the full-detail record and the VCF is the standard exchange format. The VCF is
+derived from the table and may gain INFO/FORMAT fields over time without changing it.
 
 ## `.tab` columns
 
@@ -28,7 +29,7 @@ See `OUTPUT_COLUMNS` in `python/arcsv2/config.py`. Key fields: `chrom`,
 | REF / ALT | `N` / `<SVTYPE>` | Symbolic alts |
 | QUAL | `score_vs_ref` | |
 | FILTER | `PASS` or `MLFAIL` | ML filter when present |
-| INFO/END | `maxbp` | |
+| INFO/END | `max(maxbp, POS)` | POS is 1-based `minbp + 1`. A zero-length span (insertions) would otherwise be `END = POS - 1`. |
 | INFO/SVTYPE | `svtype` (first token) or `CPX` | `DEL\|DUP\|INV\|INS\|CPX` |
 | INFO/SVLEN | from `len_affected` / `inslen` | Signed negative for DEL |
 | INFO/CIPOS, CIEND | `bp_uncertainty` | Symmetric CI from recorded widths |

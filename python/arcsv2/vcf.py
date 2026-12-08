@@ -76,15 +76,12 @@ def vcf_header(sample: str, contigs: list[tuple[str, int]], model: str | None = 
         '##INFO=<ID=AFFECTED_LEN,Number=1,Type=Integer,Description="Affected length (bp)">',
         '##INFO=<ID=MATEID,Number=.,Type=String,Description="ID of mate breakend">',
         '##INFO=<ID=EVENT,Number=1,Type=String,Description="Event identifier for linked BND/CPX records">',
-        '##INFO=<ID=MLPROB,Number=1,Type=Float,Description="Calibrated ML probability">',
-        '##INFO=<ID=MLCLASS,Number=1,Type=String,Description="ML class">',
         '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
         '##FORMAT=<ID=SR,Number=1,Type=Integer,Description="Split-read support (sum across junctions)">',
         '##FORMAT=<ID=PE,Number=1,Type=Integer,Description="Paired-end support (sum across junctions)">',
         '##FORMAT=<ID=SVSCORE,Number=1,Type=Float,Description="Log LR versus the reference genotype">',
         '##FORMAT=<ID=SVSCORE_NEXT,Number=1,Type=Float,Description="Log LR versus the next genotype">',
         '##FILTER=<ID=PASS,Description="All filters passed">',
-        '##FILTER=<ID=MLFAIL,Description="Failed the ML filter">',
         '##ALT=<ID=DEL,Description="Deletion">',
         '##ALT=<ID=DUP,Description="Duplication">',
         '##ALT=<ID=INV,Description="Inversion">',
@@ -92,6 +89,13 @@ def vcf_header(sample: str, contigs: list[tuple[str, int]], model: str | None = 
         '##ALT=<ID=CPX,Description="Complex structural variant">',
     ]
     if model:
+        format_at = next(i for i, line in enumerate(lines) if line.startswith("##FORMAT="))
+        lines[format_at:format_at] = [
+            '##INFO=<ID=MLPROB,Number=1,Type=Float,Description="Calibrated ML probability">',
+            '##INFO=<ID=MLCLASS,Number=1,Type=String,Description="ML class">',
+        ]
+        pass_at = next(i for i, line in enumerate(lines) if line.startswith("##FILTER=<ID=PASS"))
+        lines.insert(pass_at + 1, '##FILTER=<ID=MLFAIL,Description="Failed the ML filter">')
         lines.append(f"##arcsv2_ml_model={model}")
     for name, length in contigs:
         if length and length > 0:

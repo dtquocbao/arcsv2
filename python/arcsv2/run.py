@@ -12,13 +12,20 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-from arcsv2.beds import read_bed, read_bed_by_chrom
-from arcsv2.config import CallConfig, OUTPUT_COLUMNS
-from arcsv2.merge_filter import inslen_is_lower_bound, merge_calls, passes_filter
-from arcsv2.pipeline import call_sam, fasta_length
-from arcsv2.atomic_io import atomic_write_text
+from arcsv2.atomic_io import atomic_write_json
+from arcsv2.beds import read_bed
+from arcsv2.config import CallConfig
+from arcsv2.fetch import (
+    fai_lengths,
+    fetch_log_line,
+    fetch_uses_direct_slice,
+    reference_mismatch,
+    sq_lengths,
+)
 from arcsv2.input_checks import InputCheckError, validate_run_inputs, validate_run_inputs_early
-from arcsv2.vcf import sample_from_bam
+from arcsv2.merge_filter import filter_and_merge, write_merged_table
+from arcsv2.pipeline import call_sam, fasta_length
+from arcsv2.vcf import contigs_from_fai, sample_from_bam, write_vcf_gz
 
 PRIMARY_CHROMS: tuple[str, ...] = tuple(f"chr{i}" for i in range(1, 23)) + ("chrX",)
 
@@ -35,6 +42,9 @@ GRCH38_MIN_FA_BYTES = 2_800_000_000
 # Uncompressed GRCh38_full_analysis_set_plus_decoy_hla.fa is ~3.04 GiB; reject
 # doubled/corrupt caches from concurrent resume downloads (seen at ~6 GiB).
 GRCH38_MAX_FA_BYTES = 3_500_000_000
+# GRCh38 full analysis set, chr1. Used to turn on the bundled paper-filter BEDs.
+GRCH38_CHR1_BP = 248_956_422
+_PAPER_BED_NAMES = ("gaps.bed", "simple_repeats.bed", "segdups.bed")
 
 S3_HTTPS = {
     "1000genomes": "https://s3.amazonaws.com/1000genomes",
@@ -453,7 +463,55 @@ def estimate_read_stats(reads: Path, reference: Path, *, max_reads: int = 20_000
     return med_len, med_isize
 
 
-def extract_chrom_bam(reads: Path, reference: Path, chrom: str, dest_bam: Path) -> None:
+def read_alignment_header(reads: Path, reference: Path) -> str:
+    """SAM header from ``samtools view -H``. One read per sample."""
+    samtools = shutil.which("samtools")
+    if not samtools:
+        raise RuntimeError("samtools is required on PATH for arcsv2 run.")
+    proc = subprocess.run(
+        [samtools, "view", "-H", "-T", str(reference), str(reads)],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"samtools view -H failed for {reads.name}: {msg}")
+    return proc.stdout
+
+
+def check_input_reference(header: str, fasta: Path) -> None:
+    """Fail when ``@SQ`` lengths disagree with the reference ``.fai``.
+
+    A header that contains chr1 uses :func:`reference_mismatch` (chr1–chr22,
+    chrX, and the chr1 length). A regional BAM, such as the demo, is checked
+    only on contigs present in both the header and the fai.
+    """
+    config_lengths = fai_lengths(str(fasta))
+    seen = sq_lengths(header)
+    if "chr1" in seen:
+        message = reference_mismatch(header, config_lengths)
+        if message:
+            raise RuntimeError(message)
+        return
+    for name, length in seen.items():
+        config_len = config_lengths.get(name)
+        if config_len is not None and config_len != length:
+            raise RuntimeError(
+                f"reference mismatch: input uses {name} length {length}, "
+                f"config reference is {name} length {config_len}"
+            )
+
+
+def extract_chrom_bam(
+    reads: Path,
+    reference: Path,
+    chrom: str,
+    dest_bam: Path,
+    *,
+    fetch_sort: str = "auto",
+    header: str = "",
+) -> None:
+    """Write one chromosome BAM the same way ``fetch_region`` does, then index it."""
     dest_bam.parent.mkdir(parents=True, exist_ok=True)
     bai = dest_bam.with_suffix(dest_bam.suffix + ".bai")
     if dest_bam.is_file() and dest_bam.stat().st_size > 0 and bai.is_file():
@@ -461,24 +519,40 @@ def extract_chrom_bam(reads: Path, reference: Path, chrom: str, dest_bam: Path) 
     samtools = shutil.which("samtools")
     if not samtools:
         raise RuntimeError("samtools is required on PATH for arcsv2 run.")
+    direct = fetch_uses_direct_slice(fetch_sort, header)
+    print(fetch_log_line(fetch_sort, header), file=sys.stderr)
     tmp = dest_bam.with_suffix(".bam.tmp")
-    view = subprocess.Popen(
-        [samtools, "view", "-u", "-T", str(reference), str(reads), chrom],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert view.stdout is not None
-    sort = subprocess.run(
-        [samtools, "sort", "-o", str(tmp), "-"],
-        stdin=view.stdout,
-        capture_output=True,
-        text=True,
-    )
-    view.wait()
-    if view.returncode != 0 or sort.returncode != 0:
-        tmp.unlink(missing_ok=True)
-        err = (sort.stderr or "") + (view.stderr.read().decode() if view.stderr else "")
-        raise RuntimeError(f"Failed to extract {chrom} from {reads.name}: {err.strip()}")
+    tmp.unlink(missing_ok=True)
+    if direct:
+        proc = subprocess.run(
+            [samtools, "view", "-1", "-T", str(reference), "-o", str(tmp), str(reads), chrom],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"Failed to extract {chrom} from {reads.name}: {(proc.stderr or '').strip()}")
+    else:
+        err_path = tmp.with_suffix(".err")
+        with err_path.open("w", encoding="utf-8") as err:
+            view = subprocess.Popen(
+                [samtools, "view", "-u", "-T", str(reference), str(reads), chrom],
+                stdout=subprocess.PIPE,
+                stderr=err,
+            )
+            assert view.stdout is not None
+            sort = subprocess.run(
+                [samtools, "sort", "-l", "1", "-o", str(tmp)],
+                stdin=view.stdout,
+                stderr=err,
+            )
+            view.stdout.close()
+            view.wait()
+        err_text = err_path.read_text(encoding="utf-8", errors="replace") if err_path.is_file() else ""
+        err_path.unlink(missing_ok=True)
+        if view.returncode != 0 or sort.returncode != 0:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"Failed to extract {chrom} from {reads.name}: {err_text.strip()}")
     tmp.replace(dest_bam)
     _run_samtools(["index", str(dest_bam), str(bai)])
 
@@ -489,53 +563,25 @@ def merge_chrom_tables(
     *,
     sample: str = "SAMPLE",
     gaps_bed: Path | None = None,
+    simple_repeats: Path | None = None,
+    segdups: Path | None = None,
+    blacklist: Path | None = None,
     min_size: int = 50,
+    sample_mode: str = "per_table",
 ) -> int:
-    gap_iv = read_bed_by_chrom(gaps_bed) if gaps_bed and gaps_bed.is_file() else {}
-    records = []
-    for table in tables:
-        if not table.is_file():
-            continue
-        lines = table.read_text(encoding="utf-8").splitlines()
-        if not lines:
-            continue
-        header = lines[0].split("\t")
-        for line in lines[1:]:
-            row = dict(zip(header, line.split("\t")))
-            start = int(row["minbp"])
-            end = int(row["maxbp"])
-            affected = int(float(row["len_affected"]))
-            chrom = row["chrom"]
-            ok, _reason = passes_filter(
-                start,
-                end,
-                affected,
-                gaps=gap_iv.get(chrom, []),
-                min_affected=min_size,
-                length_is_lower_bound=inslen_is_lower_bound(row.get("inslen")),
-            )
-            if not ok:
-                continue
-            records.append(
-                {
-                    "chrom": chrom,
-                    "start": start,
-                    "end": end,
-                    "sv_class": row.get("complextype")
-                    if row.get("complextype") not in ("", "NA")
-                    else row.get("svtype"),
-                    "gt": row.get("gt", "HET"),
-                    "sample": sample,
-                    "row": row,
-                }
-            )
-    merged = merge_calls(records, n_samples=1)
-    lines = ["\t".join(OUTPUT_COLUMNS)]
-    for rec in merged:
-        row = dict(rec["row"])
-        row["af"] = f"{rec['allele_frequency']:.6f}"
-        lines.append("\t".join(row.get(col, "NA") for col in OUTPUT_COLUMNS))
-    atomic_write_text(out_merged, "\n".join(lines) + "\n")
+    """Write ``merged.tab``. Default ``per_table`` matches the Snakemake merge-filter CLI."""
+    present = [table for table in tables if table.is_file()]
+    merged = filter_and_merge(
+        present,
+        simple_repeats=simple_repeats,
+        segdups=segdups,
+        blacklist=blacklist,
+        gaps=gaps_bed,
+        min_size=min_size,
+        sample_mode=sample_mode,
+        sample=sample,
+    )
+    write_merged_table(merged, out_merged)
     return len(merged)
 
 
@@ -593,6 +639,121 @@ def _call_one_chrom(
     )
 
 
+def bundled_grch38_bed_dir() -> Path | None:
+    """Directory with the validated GRCh38 gaps, segdups, and simple-repeat BEDs."""
+    candidates: list[Path] = []
+    env = os.environ.get("ARCSV2_REF_BEDS", "").strip()
+    if env:
+        candidates.append(Path(env))
+    candidates.append(Path("/opt/arcsv2/ref_beds/GRCh38"))
+    candidates.append(Path(__file__).resolve().parents[2] / "export" / "ref_beds" / "GRCh38")
+    for directory in candidates:
+        if all((directory / name).is_file() for name in _PAPER_BED_NAMES):
+            return directory
+    return None
+
+
+def reference_is_grch38(fasta: Path) -> bool:
+    return fai_lengths(str(fasta)).get("chr1") == GRCH38_CHR1_BP
+
+
+def select_run_beds(
+    *,
+    fasta: Path,
+    default_gaps: Path,
+    gaps: Path | None = None,
+    simple_repeats: Path | None = None,
+    segdups: Path | None = None,
+    blacklist: Path | None = None,
+    paper_filter: bool | None = None,
+) -> tuple[Path, Path | None, Path | None, Path | None, str | None]:
+    """Choose gap and paper-filter BEDs.
+
+    Returns ``(gaps, simple_repeats, segdups, blacklist, warning)``.
+    ``paper_filter=False`` is ``--no-paper-filter`` (gaps only). ``None`` turns
+    the paper filter on when chr1 is the GRCh38 length and a bundled BED dir
+    is present. Explicit BED paths are kept. Blacklist stays off unless passed.
+    """
+    if paper_filter is False:
+        return (gaps or default_gaps), None, None, None, None
+    use_defaults = paper_filter is True or reference_is_grch38(fasta)
+    bundled = bundled_grch38_bed_dir() if use_defaults else None
+    gaps_out = gaps
+    repeats_out = simple_repeats
+    segdups_out = segdups
+    warning = None
+    if use_defaults and bundled is not None:
+        if gaps_out is None:
+            gaps_out = bundled / "gaps.bed"
+        if repeats_out is None:
+            repeats_out = bundled / "simple_repeats.bed"
+        if segdups_out is None:
+            segdups_out = bundled / "segdups.bed"
+    if gaps_out is None:
+        gaps_out = default_gaps
+    if use_defaults and (repeats_out is None or segdups_out is None) and simple_repeats is None and segdups is None:
+        warning = (
+            "GRCh38 simple_repeats.bed and segdups.bed were not found; "
+            "both the call gaps (FASTA N-runs) and the merge filter differ from the validated runs"
+        )
+    elif not use_defaults and simple_repeats is None and segdups is None and blacklist is None:
+        warning = (
+            "paper filter is off (reference chr1 length is not 248956422); merge-filter uses gaps only"
+        )
+    return gaps_out, repeats_out, segdups_out, blacklist, warning
+
+
+def _file_sha256(path: Path | None) -> str | None:
+    if path is None or not Path(path).is_file():
+        return None
+    return _digest_file(Path(path), "sha256")
+
+
+def _chrom_job(spec: dict) -> dict:
+    """Extract one chromosome, call it, and delete the BAM unless ``keep_work``."""
+    chrom = spec["chrom"]
+    bam = Path(spec["bam"])
+    out_tab = Path(spec["out_tab"])
+    started = time.perf_counter()
+    extract_chrom_bam(
+        Path(spec["reads"]),
+        Path(spec["reference"]),
+        chrom,
+        bam,
+        fetch_sort=spec["fetch_sort"],
+        header=spec["header"],
+    )
+    _call_one_chrom(
+        chrom,
+        bam,
+        Path(spec["reference"]),
+        Path(spec["gaps"]),
+        out_tab,
+        CallConfig.model_validate(spec["cfg"]),
+    )
+    if not spec["keep_work"]:
+        bam.unlink(missing_ok=True)
+        bam.with_suffix(bam.suffix + ".bai").unlink(missing_ok=True)
+    return {"chrom": chrom, "wall_sec": time.perf_counter() - started, "tab": str(out_tab)}
+
+
+def _write_sample_vcf(merged: Path, fasta: Path, sample: str, dest: Path) -> None:
+    lines = merged.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        rows: list[dict[str, str]] = []
+    else:
+        header = lines[0].split("\t")
+        rows = [dict(zip(header, line.split("\t"))) for line in lines[1:] if line]
+    write_vcf_gz(rows, dest, sample, contigs_from_fai(fasta), model=None)
+
+
+def _apply_job_count(threads: int, jobs: int | None, chrom_lengths_mb: list[float]) -> tuple[int, int]:
+    if jobs is None:
+        return resolve_jobs(threads, chrom_lengths_mb)
+    chosen = max(1, int(jobs))
+    return chosen, max(1, threads // chosen)
+
+
 def run_sample(
     *,
     reads: Path,
@@ -600,6 +761,14 @@ def run_sample(
     out_dir: Path,
     chroms: str | None = None,
     threads: str | int = "auto",
+    jobs: int | None = None,
+    fetch_sort: str = "auto",
+    keep_work: bool = False,
+    gaps: Path | None = None,
+    simple_repeats: Path | None = None,
+    segdups: Path | None = None,
+    blacklist: Path | None = None,
+    paper_filter: bool | None = None,
     seed: int = 204178949,
     engine: str = "rust",
     min_size: int = 50,
@@ -631,6 +800,23 @@ def run_sample(
         median_read_length=med_rlen,
     )
 
+    if fetch_sort not in ("auto", "always", "never"):
+        raise ValueError("fetch_sort must be auto, always, or never")
+    header = read_alignment_header(reads, fasta)
+    check_input_reference(header, fasta)
+
+    gaps_path, repeats_path, segdups_path, blacklist_path, bed_warning = select_run_beds(
+        fasta=fasta,
+        default_gaps=gaps_path,
+        gaps=gaps,
+        simple_repeats=simple_repeats,
+        segdups=segdups,
+        blacklist=blacklist,
+        paper_filter=paper_filter,
+    )
+    if bed_warning:
+        print(f"Warning: {bed_warning}", file=sys.stderr)
+
     thread_n = resolve_threads(threads)
     chrom_mbs = []
     for c in chrom_list:
@@ -638,7 +824,7 @@ def run_sample(
             chrom_mbs.append(fasta_length(str(fasta), c) / 1_000_000)
         except (OSError, ValueError):
             chrom_mbs.append(100.0)
-    jobs, threads_per_job = resolve_jobs(thread_n, chrom_mbs)
+    job_n, threads_per_job = _apply_job_count(thread_n, jobs, chrom_mbs)
     cfg = CallConfig(seed=seed, threads=threads_per_job, engine=engine)
 
     work = out_dir / "_work"
@@ -657,8 +843,6 @@ def run_sample(
 
     def _progress(**fields: object) -> None:
         try:
-            from arcsv2.atomic_io import atomic_write_json
-
             path = sample_root / "progress.json"
             payload: dict[str, object] = {}
             if path.is_file():
@@ -679,24 +863,30 @@ def run_sample(
         n_chroms=len(chrom_list),
     )
 
-    total_pending = len(pending)
-    for i, (chrom, bam, out_tab) in enumerate(pending):
-        extract_chrom_bam(reads, fasta, chrom, bam)
-        _progress(
-            stage="call",
-            percent=10.0 + 70.0 * (i / max(1, total_pending)),
-            done_chroms=i,
-            n_chroms=len(chrom_list),
-        )
-
-    def run_chrom(item: tuple[str, Path, Path]) -> Path:
-        chrom, bam, out_tab = item
-        _call_one_chrom(chrom, bam, fasta, gaps_path, out_tab, cfg)
-        return out_tab
-
-    if jobs <= 1 or len(pending) <= 1:
-        for i, item in enumerate(pending):
-            done_tabs.append(run_chrom(item))
+    lengths = dict(zip(chrom_list, chrom_mbs))
+    pending.sort(key=lambda item: lengths.get(item[0], 0.0), reverse=True)
+    specs = [
+        {
+            "chrom": chrom,
+            "bam": str(bam),
+            "out_tab": str(out_tab),
+            "reads": str(reads),
+            "reference": str(fasta),
+            "gaps": str(gaps_path),
+            "fetch_sort": fetch_sort,
+            "header": header,
+            "keep_work": keep_work,
+            "cfg": cfg.model_dump(),
+        }
+        for chrom, bam, out_tab in pending
+    ]
+    chrom_times: dict[str, float] = {}
+    total_pending = len(specs)
+    if job_n <= 1 or total_pending <= 1:
+        for i, spec in enumerate(specs):
+            result = _chrom_job(spec)
+            done_tabs.append(Path(result["tab"]))
+            chrom_times[result["chrom"]] = result["wall_sec"]
             _progress(
                 stage="call",
                 percent=10.0 + 70.0 * ((i + 1) / max(1, total_pending or 1)),
@@ -706,16 +896,36 @@ def run_sample(
     else:
         from concurrent.futures import ProcessPoolExecutor
 
-        with ProcessPoolExecutor(max_workers=jobs) as pool:
-            done_tabs.extend(pool.map(run_chrom, pending))
+        with ProcessPoolExecutor(max_workers=job_n) as pool:
+            for result in pool.map(_chrom_job, specs):
+                done_tabs.append(Path(result["tab"]))
+                chrom_times[result["chrom"]] = result["wall_sec"]
 
     _progress(stage="merge", percent=90.0)
 
+    by_chrom = {path.parent.name: path for path in done_tabs}
+    ordered_tabs = [by_chrom[chrom] for chrom in chrom_list if chrom in by_chrom]
     merged = sample_root / "merged.tab"
     n_merged = merge_chrom_tables(
-        sorted(done_tabs), merged, sample=sample, gaps_bed=gaps_path, min_size=min_size
+        ordered_tabs,
+        merged,
+        sample=sample,
+        gaps_bed=gaps_path,
+        simple_repeats=repeats_path,
+        segdups=segdups_path,
+        blacklist=blacklist_path,
+        min_size=min_size,
+        sample_mode="per_table",
     )
-    stats = _summarize_calls(done_tabs)
+    sample_vcf = sample_root / f"{sample}.arcsv2.vcf.gz"
+    vcf_error = None
+    try:
+        _write_sample_vcf(merged, fasta, sample, sample_vcf)
+    except ImportError as exc:
+        vcf_error = str(exc)
+        print(f"Warning: sample VCF was not written ({exc}). merged.tab is complete.", file=sys.stderr)
+        sample_vcf = None
+    stats = _summarize_calls(ordered_tabs)
     elapsed = time.perf_counter() - t0
     _progress(stage="done", percent=100.0)
     coverage_x = None
@@ -728,27 +938,49 @@ def run_sample(
         except (OSError, ValueError):
             coverage_x = None
 
-    return {
+    import arcsv2
+
+    beds = {
+        "gaps": str(gaps_path),
+        "simple_repeats": str(repeats_path) if repeats_path else None,
+        "segdups": str(segdups_path) if segdups_path else None,
+        "blacklist": str(blacklist_path) if blacklist_path else None,
+    }
+    meta: dict[str, object] = {
         "sample": sample,
         "coverage_x": coverage_x,
         "reference": str(fasta),
         "gaps": str(gaps_path),
+        "beds": beds,
+        "bed_sha256": {name: _file_sha256(Path(path) if path else None) for name, path in beds.items()},
+        "paper_filter": bool(repeats_path or segdups_path or blacklist_path),
+        "fetch_sort": fetch_sort,
         "chroms": chrom_list,
+        "chrom_wall_sec": chrom_times,
         "threads": thread_n,
-        "jobs": jobs,
+        "jobs": job_n,
         "threads_per_job": threads_per_job,
         "median_read_length": med_rlen,
         "median_insert_size": med_isize,
         "merged_calls": n_merged,
         "stats": stats,
+        "image_version": os.environ.get("ARCSV2_VERSION", "").strip() or arcsv2.__version__,
+        "edition": os.environ.get("ARCSV2_EDITION", "").strip() or "full",
         "paths": {
             "out_dir": str(out_dir),
             "sample_dir": str(sample_root),
             "merged_tab": str(merged),
-            "chrom_tabs": [str(p) for p in sorted(done_tabs)],
+            "sample_vcf": str(sample_vcf) if sample_vcf else None,
+            "chrom_tabs": [str(p) for p in ordered_tabs],
         },
         "runtime_sec": elapsed,
     }
+    if vcf_error:
+        meta["vcf_error"] = vcf_error
+    if bed_warning:
+        meta["bed_warning"] = bed_warning
+    atomic_write_json(sample_root / "run_summary.json", meta)
+    return meta
 
 
 def print_run_summary(meta: dict[str, object]) -> None:
@@ -761,6 +993,7 @@ def print_run_summary(meta: dict[str, object]) -> None:
     print(f"sample: {meta.get('sample')}")
     print(f"runtime: {float(meta.get('runtime_sec', 0)):.1f}s")
     print(f"threads: {meta.get('threads')} ({meta.get('jobs')} chrom job(s), {meta.get('threads_per_job')} per job)")
+    print(f"image: {meta.get('image_version')} ({meta.get('edition', 'full')})")
     if meta.get("median_read_length"):
         print(f"median read length: {meta.get('median_read_length')} bp")
     if meta.get("median_insert_size"):
@@ -777,6 +1010,8 @@ def print_run_summary(meta: dict[str, object]) -> None:
             print(f"  {key} bp: {size_bins.get(key, 0)}")
     print("outputs:")
     print(f"  {paths.get('merged_tab')}")
+    if paths.get("sample_vcf"):
+        print(f"  {paths.get('sample_vcf')}")
     for p in paths.get("chrom_tabs") or []:
         vcf = Path(str(p)).with_name("arcsv_out.vcf.gz")
         if vcf.is_file():

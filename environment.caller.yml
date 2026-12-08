@@ -1,0 +1,16 @@
+# Runtime for Dockerfile.caller. No ML, label, dashboard, or compiler packages.
+# Versions are the ones in ghcr.io/dtquocbao/arcsv2:1.7.5 (`micromamba list`
+# and the import versions). Build strings are left to the solver.
+name: arcsv2-caller
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11.16
+  - numpy=2.4.6
+  - pydantic=2.13.5
+  - typer=0.29.3
+  - pysam=0.24.1
+  - samtools=1.24
+  - openssl=3.6.5
+  - pip

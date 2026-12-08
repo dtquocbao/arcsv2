@@ -6,6 +6,7 @@ ARC-SV2 is a clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., *C
 
 - **Caller:** on the chr20 benchmark, 59.0% of ARC-SV2 calls validate, against 54.1% for the original ARC-SV. That difference alone is not significant (*p* ≈ 0.16). After Dr. Bo's XGBoost filter it is 89.8% vs 82.1% (*p* ≈ 0.033). See [Benchmarks](#benchmarks).
 - **Label workflow on Grace:** about 6 SU per genome, down from 53, with byte-identical output. The slowest chromosome finishes in under 10 minutes, down from 161. See [Performance on Grace](#performance-on-grace).
+- **Caller-only image for other labs:** `ghcr.io/dtquocbao/arcsv2-caller:1.8.0` (588 MB; the full image is about 10 GB). On HG00733 its output is byte-identical to the 1.6.1 and 1.7.5 pipelines; one 30x genome takes 44 min on 8 cores (3.4 CPU-hours). See [Caller-only image](#caller-only-image-for-other-labs).
 - **ML filter:** on the frozen 20-genome test set, average precision is 0.998 (deletion), 0.996 (duplication), 0.993 (inversion) and 0.972 (complex). See [ML filter](#ml-filter).
 
 ## Contents
@@ -14,6 +15,7 @@ ARC-SV2 is a clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., *C
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Pipeline commands](#pipeline-commands)
+- [Caller-only image (for other labs)](#caller-only-image-for-other-labs)
 - [Running on Grace (SLURM)](#running-on-grace-slurm)
 - [Performance on Grace](#performance-on-grace)
 - [Labels](#labels)
@@ -125,7 +127,11 @@ See [Running on Grace (SLURM)](#running-on-grace-slurm). The copy-paste runbook 
 ## Pipeline commands
 
 ```bash
-# Whole CRAM/BAM (primary chromosomes + chrX; caches GRCh38 under ~/.cache/arcsv2):
+# Whole CRAM/BAM (primary chromosomes + chrX; caches GRCh38 under ~/.cache/arcsv2).
+# Per chromosome: extract -> call -> delete the temporary BAM. On GRCh38 the paper
+# merge-filter BEDs are used by default. Writes merged.tab, <sample>.arcsv2.vcf.gz
+# and run_summary.json. Options: --jobs, --fetch-sort, --keep-work, --gaps,
+# --simple-repeats, --segdups, --blacklist, --no-paper-filter.
 arcsv2 run --input sample.cram --reference GRCh38 --out results/run1 --chroms chr20 --threads auto
 # Many samples (isolated failures, batch_status.tsv, per-sample qc/ and FAILED.txt):
 arcsv2 batch --manifest workflows/config/batch_run.tsv --out results/batch1 --chroms chr20
@@ -161,6 +167,37 @@ arcsv2 ml-predict --model model_v1 --calls merged.tab -o final.tab
 - It writes mean depth inside each call, on its flanks, and the chromosome median, from a BAM or a CRAM URL, without rewriting the call table.
 - `bedcov` sends regions in chunks of 500 and retries a failed chunk.
 - If the 10x blacklist URL fails, `fetch_filter_beds.py` falls back to the pinned ENCODE v2 list and records which file it used.
+
+## Caller-only image (for other labs)
+
+`arcsv2-caller` is the first part of the pipeline only, the same scope as the original ARC-SV: BAM or CRAM in, `.tab` and VCF out. It has no labelling, no haplotypes and no ML filter. It is built from `Dockerfile.caller` (multi-stage: the Rust/compiler toolchain stays in the build stage), and it ships the GRCh38 gap, segmental-duplication and simple-repeat BEDs used for the validated Grace runs (`export/ref_beds/GRCh38/`, checked against `SHA256SUMS` at build time).
+
+| | |
+|:--|:--|
+| Image | `ghcr.io/dtquocbao/arcsv2-caller:1.8.0` (public) |
+| Size | 588 MB uncompressed; SIF 196 MB. The full image is about 10 GB. |
+| Command | `arcsv2 run` (also `call`, `merge-filter`). `ml-*`, `dashboard` and `mmi-validate` exit 2 and point to the full image. |
+
+```bash
+# Docker
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/dtquocbao/arcsv2-caller:1.8.0 \
+  run -i sample.cram -R ref.fa -o out --threads 8
+# Singularity / Apptainer
+singularity pull arcsv2-caller_1.8.0.sif docker://ghcr.io/dtquocbao/arcsv2-caller:1.8.0
+singularity exec arcsv2-caller_1.8.0.sif arcsv2 run -i sample.cram -R ref.fa -o out --threads 8
+```
+
+For a CRAM, `-R` must be the FASTA the CRAM was written with; `run` compares the `@SQ` lengths with the `.fai` and stops on a mismatch. Outputs, the PBS example and the `af` quirk are in [docs/BCM_QUICKSTART.md](docs/BCM_QUICKSTART.md).
+
+**Validation on HG00733** (Grace, 2026-12-08; 1000 Genomes CRAM ERR3988823 from the AWS copy). `merged.tab` and all 23 per-chromosome `arcsv_out.tab` files were compared by md5:
+
+| Run | Setup | Result |
+|:--|:--|:--|
+| 1.6.1 | Snakemake, as installed, 1 core per chromosome job | reference |
+| 1.7.5 | Snakemake, new CPU allocation (`call_threads: 2`) | identical to 1.6.1 |
+| caller 1.8.0 | `arcsv2 run --threads 8`, one job | identical to 1.7.5 |
+
+The caller run took 44 min 17 s wall, 3.4 CPU-hours, peak memory 16.5 GB (8 cores, 32 GB requested), and wrote 12,476 VCF records. 1.6.1 writes no sample VCF; the new VCF is written from the identical `merged.tab`. Build and smoke check: `docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=<ver> -t arcsv2-caller:<ver> .`, then `scripts/smoke_caller_image.ps1` (or `.sh`). Publish with `IMAGE_NAME=arcsv2-caller VERSION_TAG=<ver>` and `scripts/publish_ghcr.*`.
 
 ## Running on Grace (SLURM)
 

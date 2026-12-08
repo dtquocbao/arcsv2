@@ -1,0 +1,6 @@
+---
+description: Commit and PR message rules for this repo
+alwaysApply: true
+---
+- Never add AI attribution to commits, PRs, or files: no "Co-Authored-By:" trailers for Claude, Cursor, or any other assistant, and no "Generated with" lines.
+- Commit messages describe the change only; the author is the repo owner.

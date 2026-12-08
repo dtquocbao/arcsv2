@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from arcsv2.atomic_io import atomic_write_text
+from arcsv2.beds import read_bed_by_chrom
+from arcsv2.config import OUTPUT_COLUMNS
+
 
 def _overlap_bp(start: int, end: int, intervals: list[tuple[int, int]]) -> int:
     """Overlap of half-open ``[start, end)`` with a sorted interval list."""
@@ -109,3 +115,98 @@ def merge_calls(
             merged.append(out)
     merged.sort(key=lambda r: (r["chrom"], r["start"], r["end"]))
     return merged
+
+
+def _bed_or_empty(path: Path | None) -> dict[str, list[tuple[int, int]]]:
+    if path is not None and Path(path).is_file():
+        return read_bed_by_chrom(path)
+    return {}
+
+
+def filter_and_merge(
+    tables: list[Path],
+    *,
+    simple_repeats: Path | None = None,
+    segdups: Path | None = None,
+    blacklist: Path | None = None,
+    gaps: Path | None = None,
+    min_size: int = 50,
+    sample_mode: str = "per_table",
+    sample: str = "SAMPLE",
+) -> list[dict]:
+    """Filter call tables and merge overlaps.
+
+    ``sample_mode="per_table"`` is the merge-filter CLI, which is what
+    Snakemake runs: ``sample`` is the parent directory of each table and
+    ``n_samples`` is ``max(1, len(tables))``. With one table per chromosome
+    that makes ``af = ac / (2 * n_chroms)`` and ``n_samples_called`` count
+    chromosomes. That is the validated ``merged.tab``. ``sample_mode="single"``
+    keeps the old ``arcsv2 run`` behaviour (one sample, ``n_samples=1``).
+    """
+    if sample_mode not in ("per_table", "single"):
+        raise ValueError(f"sample_mode must be per_table or single (got {sample_mode!r})")
+    repeat_iv = _bed_or_empty(simple_repeats)
+    segdup_iv = _bed_or_empty(segdups)
+    black_iv = _bed_or_empty(blacklist)
+    gap_iv = _bed_or_empty(gaps)
+    records = []
+    for table in tables:
+        lines = Path(table).read_text(encoding="utf-8").splitlines()
+        if not lines:
+            continue
+        header = lines[0].split("\t")
+        for line in lines[1:]:
+            row = dict(zip(header, line.split("\t")))
+            start = int(row["minbp"])
+            end = int(row["maxbp"])
+            affected = int(float(row["len_affected"]))
+            chrom = row["chrom"]
+            ok, _reason = passes_filter(
+                start,
+                end,
+                affected,
+                simple_repeats=repeat_iv.get(chrom, []),
+                segdups=segdup_iv.get(chrom, []),
+                blacklist=black_iv.get(chrom, []),
+                gaps=gap_iv.get(chrom, []),
+                min_affected=min_size,
+                length_is_lower_bound=inslen_is_lower_bound(row.get("inslen")),
+            )
+            if not ok:
+                continue
+            if sample_mode == "per_table":
+                row_sample = Path(table).parent.name
+            else:
+                row_sample = sample
+            records.append(
+                {
+                    "chrom": row["chrom"],
+                    "start": start,
+                    "end": end,
+                    "sv_class": row.get("complextype")
+                    if row.get("complextype") not in ("", "NA")
+                    else row.get("svtype"),
+                    "gt": row.get("gt", "HET"),
+                    "sample": row_sample,
+                    "row": row,
+                }
+            )
+    if sample_mode == "per_table":
+        n_samples = max(1, len(tables))
+    else:
+        n_samples = 1
+    return merge_calls(records, n_samples=n_samples)
+
+
+def merged_table_text(merged: list[dict]) -> str:
+    """TSV bytes the merge-filter CLI writes, including the trailing newline."""
+    lines = ["\t".join(OUTPUT_COLUMNS)]
+    for rec in merged:
+        row = dict(rec["row"])
+        row["af"] = f"{rec['allele_frequency']:.6f}"
+        lines.append("\t".join(row.get(col, "NA") for col in OUTPUT_COLUMNS))
+    return "\n".join(lines) + "\n"
+
+
+def write_merged_table(merged: list[dict], out: Path) -> None:
+    atomic_write_text(Path(out), merged_table_text(merged))

@@ -1,0 +1,13 @@
+# Caller-only SIF. Build the Docker image first, then:
+#   apptainer build arcsv2-caller.sif docker-daemon://arcsv2-caller:<ver>
+#
+# <ver> is the tag from `docker build -f Dockerfile.caller`, for example
+# `dev` or the VERSION_TAG passed to scripts/publish_ghcr.sh.
+
+Bootstrap: docker-daemon
+From: arcsv2-caller:dev
+
+%help
+    arcsv2-caller: BAM/CRAM in, .tab and VCF out.
+    Rebuild from a published tag with:
+      apptainer build arcsv2-caller.sif docker-daemon://arcsv2-caller:<ver>

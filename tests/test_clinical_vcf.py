@@ -50,6 +50,11 @@ def test_scored_table_sets_filter_and_sorts(tmp_path: Path):
     )
     path = tmp_path / "out.vcf"
     write_vcf([late, ins, early], path, "HG1", [("chr1", 100000)], model="export/ml2/test/final")
+    header = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("#"))
+    assert "##INFO=<ID=MLPROB," in header
+    assert "##INFO=<ID=MLCLASS," in header
+    assert "##FILTER=<ID=MLFAIL," in header
+    assert "##arcsv2_ml_model=export/ml2/test/final" in header
     body = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
     positions = [int(line.split("\t")[1]) for line in body]
     assert positions == sorted(positions)
@@ -93,6 +98,16 @@ def _scored_insertion_table(tmp_path: Path) -> Path:
     path = tmp_path / "scored.vcf"
     write_vcf([ins, deletion], path, "HG1", [("chr1", 248956422)])
     return path
+
+
+def test_no_model_header_omits_ml_lines():
+    from arcsv2.vcf import vcf_header
+
+    header = vcf_header("HG1", [("chr1", 100000)], model=None)
+    assert "MLPROB" not in header
+    assert "MLCLASS" not in header
+    assert "MLFAIL" not in header
+    assert "arcsv2_ml_model" not in header
 
 
 def test_zero_length_insertion_end_equals_pos(tmp_path: Path):

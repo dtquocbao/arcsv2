@@ -1,0 +1,68 @@
+# Caller-only image: BAM/CRAM in, .tab and VCF out. No ML, label, or dashboard stack.
+#   docker build -f Dockerfile.caller -t arcsv2-caller:dev .
+FROM mambaorg/micromamba:2.0.5 AS build
+
+USER root
+COPY environment.build.yml /tmp/environment.build.yml
+RUN micromamba install -y -n base -f /tmp/environment.build.yml && micromamba clean --all --yes
+
+COPY . /src
+RUN test -s /src/python/arcsv2/dashboard/demo/example_bam/ref.fa
+ENV OPENSSL_NO_VENDOR=1 \
+    PKG_CONFIG_PATH=/opt/conda/lib/pkgconfig \
+    LIBCLANG_PATH=/opt/conda/lib
+RUN micromamba run -n base pip wheel --no-deps /src -w /wheels \
+    && micromamba run -n base env OPENSSL_NO_VENDOR=1 \
+        PKG_CONFIG_PATH=/opt/conda/lib/pkgconfig \
+        LIBCLANG_PATH=/opt/conda/lib \
+        PATH=/opt/conda/bin:$PATH \
+        maturin build --release -m /src/native/arcsv2-native/Cargo.toml -o /wheels
+
+FROM mambaorg/micromamba:2.0.5
+
+USER root
+COPY export/ref_beds/GRCh38 /opt/arcsv2/ref_beds/GRCh38
+RUN bed=/opt/arcsv2/ref_beds/GRCh38; \
+    for name in gaps.bed simple_repeats.bed segdups.bed SHA256SUMS; do \
+      if [ ! -f "$bed/$name" ]; then echo "missing $bed/$name"; exit 1; fi; \
+    done; \
+    (cd "$bed" && sha256sum -c SHA256SUMS)
+RUN mkdir -p /data /work && chown "$MAMBA_USER:$MAMBA_USER" /data /work
+
+USER $MAMBA_USER
+COPY environment.caller.yml /tmp/environment.caller.yml
+RUN micromamba install -y -n base -f /tmp/environment.caller.yml \
+    && micromamba clean --all --yes \
+    && find /opt/conda -name '*.a' -delete \
+    && rm -rf /opt/conda/include /opt/conda/share/doc \
+    && find /opt/conda -type d -name '__pycache__' -print0 | xargs -0 -r rm -rf
+
+COPY --chown=$MAMBA_USER:$MAMBA_USER --from=build /wheels /tmp/wheels
+RUN micromamba run -n base pip install --no-cache-dir --no-deps /tmp/wheels/*.whl \
+    && rm -rf /tmp/wheels
+
+ENV PATH="/opt/conda/bin:$PATH" \
+    ARCSV2_EDITION=caller \
+    ARCSV2_REF_BEDS=/opt/arcsv2/ref_beds/GRCh38 \
+    OPENSSL_NO_VENDOR=1
+ARG ARCSV2_VERSION=0.1.0
+ENV ARCSV2_VERSION=${ARCSV2_VERSION}
+LABEL org.opencontainers.image.title="arcsv2-caller" \
+      org.opencontainers.image.version="${ARCSV2_VERSION}"
+
+RUN so="$(python -c 'import arcsv2_native, pathlib; p=pathlib.Path(arcsv2_native.__file__).resolve(); hits=[p] if p.suffix==".so" else list(p.parent.rglob("*.so")); print(hits[0])')" \
+    && ldd "$so" | tee /tmp/ldd.txt \
+    && ! grep -q 'not found' /tmp/ldd.txt \
+    && arcsv2 --version \
+    && python -c 'import arcsv2_native, pysam' \
+    && if python -c 'import sklearn' >/dev/null 2>&1; then \
+         echo 'sklearn must not be installed'; exit 1; \
+       fi \
+    && rm -f /tmp/ldd.txt
+
+USER root
+RUN printf 'export PATH="/opt/conda/bin:$PATH"\n' > /etc/profile.d/conda-path.sh
+
+USER $MAMBA_USER
+WORKDIR /work
+ENTRYPOINT ["arcsv2"]

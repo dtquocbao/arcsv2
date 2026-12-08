@@ -8,10 +8,14 @@
 #   export VERSION_TAG=1.7.4            # required. 1.6.1 is the frozen baseline.
 #   bash scripts/publish_ghcr.sh
 #
-# Tags pushed:
+# IMAGE_NAME defaults to arcsv2, which pushes:
 #   ghcr.io/$GHCR_USER/arcsv2:$VERSION_TAG
 #   ghcr.io/$GHCR_USER/arcsv2:latest-dev
 #   ghcr.io/$GHCR_USER/arcsv2:ml0
+# IMAGE_NAME=arcsv2-caller pushes only:
+#   ghcr.io/$GHCR_USER/arcsv2-caller:$VERSION_TAG
+#   ghcr.io/$GHCR_USER/arcsv2-caller:latest
+# and defaults SRC_IMAGE to arcsv2-caller:$VERSION_TAG.
 #
 # After push, make the package public (one-time) so Grace can pull without a token:
 #   gh api --method PUT -H "Accept: application/vnd.github+json" \
@@ -20,12 +24,26 @@
 set -euo pipefail
 
 GHCR_USER="${GHCR_USER:-dtquocbao}"
-SRC_IMAGE="${SRC_IMAGE:-arcsv2:ml0}"
+IMAGE_NAME="${IMAGE_NAME:-arcsv2}"
 if [[ -z "${VERSION_TAG:-}" ]]; then
   echo "VERSION_TAG is required. Refusing to default to 1.6.1, which would overwrite the baseline." >&2
   exit 1
 fi
-REGISTRY="ghcr.io/${GHCR_USER}/arcsv2"
+if [[ -z "${SRC_IMAGE:-}" ]]; then
+  if [[ "$IMAGE_NAME" == "arcsv2-caller" ]]; then
+    SRC_IMAGE="arcsv2-caller:${VERSION_TAG}"
+  else
+    SRC_IMAGE="arcsv2:ml0"
+  fi
+fi
+REGISTRY="ghcr.io/${GHCR_USER}/${IMAGE_NAME}"
+if [[ "$IMAGE_NAME" == "arcsv2-caller" ]]; then
+  TAGS=("$VERSION_TAG" latest)
+  echo "Reminder: build the caller image with --build-arg ARCSV2_VERSION=\$VERSION_TAG" >&2
+  echo "  docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=${VERSION_TAG} -t arcsv2-caller:${VERSION_TAG} ." >&2
+else
+  TAGS=("$VERSION_TAG" latest-dev ml0)
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "docker not found" >&2
@@ -52,23 +70,23 @@ elif ! docker pull "ghcr.io/${GHCR_USER}/hello-world:nonexistent" >/dev/null 2>&
   fi
 fi
 
-echo "Tagging $SRC_IMAGE → ${REGISTRY}:{${VERSION_TAG},latest-dev,ml0}"
-docker tag "$SRC_IMAGE" "${REGISTRY}:${VERSION_TAG}"
-docker tag "$SRC_IMAGE" "${REGISTRY}:latest-dev"
-docker tag "$SRC_IMAGE" "${REGISTRY}:ml0"
+echo "Tagging $SRC_IMAGE → ${REGISTRY}:$(IFS=,; echo "${TAGS[*]}")"
+for tag in "${TAGS[@]}"; do
+  docker tag "$SRC_IMAGE" "${REGISTRY}:${tag}"
+done
 
 echo "Pushing…"
-docker push "${REGISTRY}:${VERSION_TAG}"
-docker push "${REGISTRY}:latest-dev"
-docker push "${REGISTRY}:ml0"
+for tag in "${TAGS[@]}"; do
+  docker push "${REGISTRY}:${tag}"
+done
 
 echo ""
 echo "Pushed:"
-echo "  ${REGISTRY}:${VERSION_TAG}"
-echo "  ${REGISTRY}:latest-dev"
-echo "  ${REGISTRY}:ml0"
+for tag in "${TAGS[@]}"; do
+  echo "  ${REGISTRY}:${tag}"
+done
 echo ""
 echo "Make package public (so Grace singularity pull needs no token):"
 echo "  gh api --method PUT -H 'Accept: application/vnd.github+json' \\"
-echo "    /user/packages/container/arcsv2/visibility -f visibility=public"
-echo "Or open: https://github.com/users/${GHCR_USER}/packages/container/package/arcsv2"
+echo "    /user/packages/container/${IMAGE_NAME}/visibility -f visibility=public"
+echo "Or open: https://github.com/users/${GHCR_USER}/packages/container/package/${IMAGE_NAME}"

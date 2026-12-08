@@ -58,3 +58,4 @@ manifest.lock.json
 tests/fixtures/label-smoke/
 haps/sim*.fa
 
+!python/arcsv2/dashboard/demo/example_bam/ref.fa
