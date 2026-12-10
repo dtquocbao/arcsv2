@@ -6,12 +6,13 @@ ARC-SV2 is a clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., *C
 
 - **Caller:** on the chr20 benchmark, 59.0% of ARC-SV2 calls validate, against 54.1% for the original ARC-SV. That difference alone is not significant (*p* ≈ 0.16). After Dr. Bo's XGBoost filter it is 89.8% vs 82.1% (*p* ≈ 0.033). See [Benchmarks](#benchmarks).
 - **Label workflow on Grace:** about 6 SU per genome, down from 53, with byte-identical output. The slowest chromosome finishes in under 10 minutes, down from 161. See [Performance on Grace](#performance-on-grace).
-- **Caller-only image for other labs:** `ghcr.io/dtquocbao/arcsv2-caller:1.8.0` (588 MB; the full image is about 10 GB). On HG00733 its output is byte-identical to the 1.6.1 and 1.7.5 pipelines; one 30x genome takes 44 min on 8 cores (3.4 CPU-hours). See [Caller-only image](#caller-only-image-for-other-labs).
+- **Caller-only image for other labs:** `ghcr.io/dtquocbao/arcsv2-caller:1.8.1` (588 MB; the full image is about 10 GB). Per-chromosome tables match the 1.6.1 and 1.7.5 pipelines; from 1.8.1 `merged.tab` `af` matches the original ARC-SV. One 30x genome takes 44 min on 8 cores (3.4 CPU-hours). See [Caller-only image](#caller-only-image-for-other-labs).
 - **ML filter:** on the frozen 20-genome test set, average precision is 0.998 (deletion), 0.996 (duplication), 0.993 (inversion) and 0.972 (complex). See [ML filter](#ml-filter).
 
 ## Contents
 
 - [Layout](#layout)
+- [Docker images](#docker-images)
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Pipeline commands](#pipeline-commands)
@@ -42,6 +43,19 @@ ARC-SV2 is a clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., *C
 Paper mode is the default. Every numeric default in `python/arcsv2/config.py` comes from roadmap §4.12. The §8 extensions, and the optional smoove-style noise filters (`--filter-high-nm`, `--filter-both-mates-clipped`), stay off unless a flag turns them on, so golden scores stay identical.
 
 The Python engine is the reference implementation of §4. `arcsv2 call` defaults to `engine=rust`, through `arcsv2_native`. The Rust crate implements the same kernels and is checked by `cargo test`. SAM input, features and training run as pure Python, including on Windows. BAM/CRAM input (`pysam`) and haplotype labelling (`mappy`) need the Linux container (`docs/CROSS_PLATFORM.md`).
+
+## Docker images
+
+There are two images, built from the same code and released separately:
+
+| Image | Contents | Size | For | Current |
+|:--|:--|--:|:--|:--|
+| `ghcr.io/dtquocbao/arcsv2` | caller, labelling, ML filter, dashboard | about 10 GB | our own work on Grace (labels, ML training, clinical mode) | 1.7.5 |
+| `ghcr.io/dtquocbao/arcsv2-caller` | caller only: BAM/CRAM in, `.tab` and VCF out, the original ARC-SV's scope | 588 MB | other labs (Dr. Bo's lab, BCM) | 1.8.1 |
+
+- Version numbers: full image 1.7.x, caller image 1.8.x. Publish one without the other when only one has changed.
+- `af` in `merged.tab`: from caller 1.8.1 it is each call's own allele fraction (0.5 / 1.0), as in the original ARC-SV; the earlier cohort value is kept as the last column, `af_cohort`. The full image gets the same change at its next release (1.7.6). Until then it writes the old format, and the ML filter reads both formats the same way.
+- Build files: `Dockerfile` (full), `Dockerfile.caller` (caller). Details: [Caller-only image](#caller-only-image-for-other-labs) and [Running on Grace](#running-on-grace-slurm).
 
 ## Install
 
@@ -174,20 +188,20 @@ arcsv2 ml-predict --model model_v1 --calls merged.tab -o final.tab
 
 | | |
 |:--|:--|
-| Image | `ghcr.io/dtquocbao/arcsv2-caller:1.8.0` (public) |
+| Image | `ghcr.io/dtquocbao/arcsv2-caller:1.8.1` (public) |
 | Size | 588 MB uncompressed; SIF 196 MB. The full image is about 10 GB. |
 | Command | `arcsv2 run` (also `call`, `merge-filter`). `ml-*`, `dashboard` and `mmi-validate` exit 2 and point to the full image. |
 
 ```bash
 # Docker
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/dtquocbao/arcsv2-caller:1.8.0 \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/dtquocbao/arcsv2-caller:1.8.1 \
   run -i sample.cram -R ref.fa -o out --threads 8
 # Singularity / Apptainer
-singularity pull arcsv2-caller_1.8.0.sif docker://ghcr.io/dtquocbao/arcsv2-caller:1.8.0
-singularity exec arcsv2-caller_1.8.0.sif arcsv2 run -i sample.cram -R ref.fa -o out --threads 8
+singularity pull arcsv2-caller_1.8.1.sif docker://ghcr.io/dtquocbao/arcsv2-caller:1.8.1
+singularity exec arcsv2-caller_1.8.1.sif arcsv2 run -i sample.cram -R ref.fa -o out --threads 8
 ```
 
-For a CRAM, `-R` must be the FASTA the CRAM was written with; `run` compares the `@SQ` lengths with the `.fai` and stops on a mismatch. Outputs, the PBS example and the `af` quirk are in [docs/BCM_QUICKSTART.md](docs/BCM_QUICKSTART.md).
+From 1.8.1, `merged.tab` `af` is each call's allele fraction, as in the original ARC-SV. The cohort value the ML filter was trained on is the last column, `af_cohort`. Per-chromosome `arcsv_out.tab` is unchanged. Outputs and the PBS example are in [docs/BCM_QUICKSTART.md](docs/BCM_QUICKSTART.md).
 
 **Validation on HG00733** (Grace, 2026-12-08; 1000 Genomes CRAM ERR3988823 from the AWS copy). `merged.tab` and all 23 per-chromosome `arcsv_out.tab` files were compared by md5:
 
@@ -197,12 +211,12 @@ For a CRAM, `-R` must be the FASTA the CRAM was written with; `run` compares the
 | 1.7.5 | Snakemake, new CPU allocation (`call_threads: 2`) | identical to 1.6.1 |
 | caller 1.8.0 | `arcsv2 run --threads 8`, one job | identical to 1.7.5 |
 
-The caller run took 44 min 17 s wall, 3.4 CPU-hours, peak memory 16.5 GB (8 cores, 32 GB requested), and wrote 12,476 VCF records. 1.6.1 writes no sample VCF; the new VCF is written from the identical `merged.tab`. Build and smoke check: `docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=<ver> -t arcsv2-caller:<ver> .`, then `scripts/smoke_caller_image.ps1` (or `.sh`). Publish with `IMAGE_NAME=arcsv2-caller VERSION_TAG=<ver>` and `scripts/publish_ghcr.*`.
+The caller run took 44 min 17 s wall, 3.4 CPU-hours, peak memory 16.5 GB (8 cores, 32 GB requested), and wrote 12,476 VCF records. 1.6.1 writes no sample VCF; the 1.8.0 VCF is written from the identical `merged.tab`. Caller 1.8.1 keeps those per-chromosome tables and writes `af` as the call's own allele fraction. Build and smoke check: `docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=<ver> -t arcsv2-caller:<ver> .`, then `scripts/smoke_caller_image.ps1` (or `.sh`). Publish with `IMAGE_NAME=arcsv2-caller VERSION_TAG=<ver>` and `scripts/publish_ghcr.*`.
 
 ## Running on Grace (SLURM)
 
 **The image.** Images are built on a laptop and pulled on Grace, never built there.
-- **Tags:** `ghcr.io/dtquocbao/arcsv2:<tag>`. `pull_sif.sh` and `run_label.sh` default to 1.7.5. 1.6.1 is the frozen caller-v1 baseline, and every 1.7.x image gives byte-identical output to it.
+- **Tags:** `ghcr.io/dtquocbao/arcsv2:<tag>`. `pull_sif.sh` and `run_label.sh` default to 1.7.5. 1.6.1 is the frozen caller-v1 baseline, and 1.7.0–1.7.5 give byte-identical output to it. The next release, 1.7.6, will keep per-chromosome `arcsv_out.tab` identical and write `merged.tab` `af` as the call's own allele fraction, with the previous cohort value in `af_cohort`.
 - **Private package:** pull with a token on a compute node.
   ```bash
   cd $SCRATCH/arcsv2/repo
@@ -210,7 +224,7 @@ The caller run took 44 min 17 s wall, 3.4 CPU-hours, peak memory 16.5 GB (8 core
   /usr/bin/sbatch --export=ALL,ARCSV2_GHCR=ghcr.io/dtquocbao/arcsv2:1.7.5,ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.5.sif,SINGULARITY_DOCKER_USERNAME=dtquocbao,SINGULARITY_DOCKER_PASSWORD=$T scripts/hpc/pull_sif.sbatch
   unset T
   ```
-- **Publishing a new image** (laptop): `docker build -t arcsv2:ml0 .`, then `$env:VERSION_TAG="1.7.x"; .\scripts\publish_ghcr.ps1`. The publish scripts refuse to run without `VERSION_TAG`, so the 1.6.1 baseline cannot be overwritten by accident.
+- **Publishing a new image** (laptop): full image `docker build -t arcsv2:ml0 .`, then `$env:VERSION_TAG="1.7.x"; .\scripts\publish_ghcr.ps1`. Caller image: see [Caller-only image](#caller-only-image-for-other-labs) (`IMAGE_NAME=arcsv2-caller`). The publish scripts refuse to run without `VERSION_TAG`, so the 1.6.1 baseline cannot be overwritten by accident.
 
 **Running the label workflow.**
 

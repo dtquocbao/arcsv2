@@ -74,25 +74,33 @@ def test_summarize_and_merge(tmp_path: Path):
     assert n == 2
     body = merged.read_text(encoding="utf-8")
     assert body.count("\n") >= 2
-    # One table is n_samples=1, so a heterozygous dose is af 0.500000.
-    assert "\t0.500000\t" in body
+    # One table is n_samples=1. The caller left af blank, so the column is NA
+    # and the heterozygous dose is af_cohort 0.500000.
+    header_cols = body.splitlines()[0].split("\t")
+    data = body.splitlines()[1].split("\t")
+    assert data[header_cols.index("af")] == "NA"
+    assert data[header_cols.index("af_cohort")] == "0.500000"
 
 
 def test_per_table_af_counts_chrom_tables(tmp_path: Path):
-    """Two chromosome tables are two 'samples', so one het dose is af 0.250000."""
-    header = "chrom\tminbp\tmaxbp\tlen_affected\tsvtype\tcomplextype\tinslen\tgt"
+    """Two chromosome tables are two 'samples', so one het dose is af_cohort 0.250000."""
+    header = "chrom\tminbp\tmaxbp\tlen_affected\tsvtype\tcomplextype\tinslen\tgt\taf"
     first = tmp_path / "chr20" / "arcsv_out.tab"
     second = tmp_path / "chr21" / "arcsv_out.tab"
     first.parent.mkdir()
     second.parent.mkdir()
-    first.write_text(header + "\nchr20\t100\t200\t150\tDel\tNA\tNA\tHET\n", encoding="utf-8")
-    second.write_text(header + "\nchr21\t100\t200\t150\tDel\tNA\tNA\tHET\n", encoding="utf-8")
+    first.write_text(header + "\nchr20\t100\t200\t150\tDel\tNA\tNA\tHET\t0.500000\n", encoding="utf-8")
+    second.write_text(header + "\nchr21\t100\t200\t150\tDel\tNA\tNA\tHET\t0.500000\n", encoding="utf-8")
     merged = tmp_path / "merged.tab"
     n = merge_chrom_tables([first, second], merged, sample="S1", min_size=50)
     assert n == 2
-    text = merged.read_text(encoding="utf-8")
-    assert text.count("\t0.250000\t") == 2
-    assert "\t0.500000\t" not in text
+    lines = merged.read_text(encoding="utf-8").splitlines()
+    cols = lines[0].split("\t")
+    af_i = cols.index("af")
+    cohort_i = cols.index("af_cohort")
+    parsed = [line.split("\t") for line in lines[1:]]
+    assert [row[af_i] for row in parsed] == ["0.500000", "0.500000"]
+    assert [row[cohort_i] for row in parsed] == ["0.250000", "0.250000"]
 
 
 def test_merge_uses_simple_repeats_bed(tmp_path: Path):

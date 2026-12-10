@@ -285,7 +285,11 @@ def featurize_row(row: dict[str, str], pca: PcaModel | None = None) -> dict[str,
     score_ref = float(row.get("score_vs_ref") or 0)
     score_next = float(row.get("score_vs_next") or 0)
     num_paths = float(row.get("num_paths") or 0)
-    af = float(row.get("af") or 0)
+    # Trained on the cohort frequency. New merged.tab stores that string in
+    # af_cohort and the call's own allele fraction in af. Old rows (training
+    # tables, old merged.tab, labeled.tsv) have no af_cohort, and their af is
+    # already the cohort value.
+    af = float(row.get("af_cohort") or row.get("af") or 0)
     sr = _nums(row.get("sr_support", ""))
     pe = _nums(row.get("pe_support", ""))
     unc = _nums(row.get("bp_uncertainty", ""))

@@ -24,7 +24,17 @@ import pandas as pd
 from arcsv2.config import OUTPUT_COLUMNS
 
 CALL_FILES = ("arcsv_out.tab", "merged.tab")
-NUMERIC = ("minbp", "maxbp", "len_affected", "num_sv", "score_vs_ref", "score_vs_next", "num_paths", "af")
+NUMERIC = (
+    "minbp",
+    "maxbp",
+    "len_affected",
+    "num_sv",
+    "score_vs_ref",
+    "score_vs_next",
+    "num_paths",
+    "af",
+    "af_cohort",
+)
 OUTCOMES = ("correct", "wrong genotype", "wrong type", "missed")
 SIZE_BINS = ((0, 500, "<500 bp"), (500, 1000, "500-999 bp"), (1000, 3000, "1-3 kb"), (3000, 10**12, "≥3 kb"))
 TOKEN_RE = re.compile(r"([A-Za-z]\d*|_)('?)")
@@ -84,6 +94,8 @@ def load_calls(path: str | Path) -> pd.DataFrame:
         if col not in frame.columns:
             frame[col] = "NA"
     for col in NUMERIC:
+        if col not in frame.columns:
+            continue
         frame[col] = pd.to_numeric(frame[col].replace("NA", None), errors="coerce")
     frame["call_type"] = [call_type(row) for row in frame.to_dict("records")]
     frame["call_id"] = [f"call{i + 1}" for i in range(len(frame))]

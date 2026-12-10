@@ -139,4 +139,7 @@ OUTPUT_COLUMNS: tuple[str, ...] = (
     "bp_point_source",
 )
 
+# merged.tab only. arcsv_out.tab stays on OUTPUT_COLUMNS.
+MERGED_COLUMNS: tuple[str, ...] = OUTPUT_COLUMNS + ("af_cohort",)
+
 FEATURE_SCHEMA = "arcsv2-f1"

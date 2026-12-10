@@ -6,7 +6,7 @@ from pathlib import Path
 
 from arcsv2.atomic_io import atomic_write_text
 from arcsv2.beds import read_bed_by_chrom
-from arcsv2.config import OUTPUT_COLUMNS
+from arcsv2.config import MERGED_COLUMNS
 
 
 def _overlap_bp(start: int, end: int, intervals: list[tuple[int, int]]) -> int:
@@ -139,9 +139,9 @@ def filter_and_merge(
     ``sample_mode="per_table"`` is the merge-filter CLI, which is what
     Snakemake runs: ``sample`` is the parent directory of each table and
     ``n_samples`` is ``max(1, len(tables))``. With one table per chromosome
-    that makes ``af = ac / (2 * n_chroms)`` and ``n_samples_called`` count
-    chromosomes. That is the validated ``merged.tab``. ``sample_mode="single"``
-    keeps the old ``arcsv2 run`` behaviour (one sample, ``n_samples=1``).
+    ``af_cohort`` is ``ac / (2 * n_chroms)`` and ``n_samples_called`` counts
+    chromosomes. ``af`` stays the representative call's own allele fraction.
+    ``sample_mode="single"`` uses one sample, ``n_samples=1``.
     """
     if sample_mode not in ("per_table", "single"):
         raise ValueError(f"sample_mode must be per_table or single (got {sample_mode!r})")
@@ -199,12 +199,16 @@ def filter_and_merge(
 
 
 def merged_table_text(merged: list[dict]) -> str:
-    """TSV bytes the merge-filter CLI writes, including the trailing newline."""
-    lines = ["\t".join(OUTPUT_COLUMNS)]
+    """TSV bytes the merge-filter CLI writes, including the trailing newline.
+
+    ``af`` is copied from the representative call (``cluster[0]``). ``af_cohort``
+    is the cohort frequency previously written into ``af``.
+    """
+    lines = ["\t".join(MERGED_COLUMNS)]
     for rec in merged:
         row = dict(rec["row"])
-        row["af"] = f"{rec['allele_frequency']:.6f}"
-        lines.append("\t".join(row.get(col, "NA") for col in OUTPUT_COLUMNS))
+        row["af_cohort"] = f"{rec['allele_frequency']:.6f}"
+        lines.append("\t".join(row.get(col, "NA") for col in MERGED_COLUMNS))
     return "\n".join(lines) + "\n"
 
 

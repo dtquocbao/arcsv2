@@ -14,7 +14,7 @@
 # Env: THRU_TAG (default thru1), THRU_N (default 10),
 #      THRU_SAMPLES (optional; space- or comma-separated IDs),
 #      THRU_JOBS (default 120), THRU_FORCE=1 to reuse an existing output dir,
-#      ARCSV2_SIF (default: run_label.sh default, image 1.7.5).
+#      ARCSV2_SIF (default: run_label.sh default, image 1.7.6).
 #
 # Disk: label.smk ranks coverage above call above fetch_region, and this jobs
 # cap stops the controller from starting another fetch while BAMs are waiting.

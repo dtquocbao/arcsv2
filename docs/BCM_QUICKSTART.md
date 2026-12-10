@@ -66,6 +66,6 @@ Chromosome BAMs under `_work/` are deleted after each call. `--keep-work` leaves
 
 Measured on HG00733 (30x, Grace, 2026-12-08), 8 cores and 32 GB requested: 44 min 17 s wall, 3.4 CPU-hours, peak memory 16.5 GB. chr1 is the slowest chromosome (12.3 min). Output was byte-identical to the Snakemake pipeline (images 1.6.1 and 1.7.5). At $0.05–0.10 per CPU-hour that is about $0.17–0.59 per genome, depending on whether used (3.4) or allocated (5.9) CPU-hours are billed.
 
-## Known issue: `af`
+## `af_cohort`
 
-`merged.tab` uses the Snakemake merge-filter exactly. Each per-chromosome table is treated as its own sample, so `af = ac / (2 * n_chrom_tables)`. The default chromosome list is chr1–chr22 and chrX, 23 tables, so `af = ac / 46`. `n_samples_called` counts chromosomes. This matches the validated tables. It is not a population allele frequency.
+`af_cohort` in `merged.tab` is the earlier cohort value, allele count / (2 × input tables); the ML filter reads it, and it is not a population allele frequency.

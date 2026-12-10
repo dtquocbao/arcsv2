@@ -19,6 +19,14 @@ See `OUTPUT_COLUMNS` in `python/arcsv2/config.py`. Key fields: `chrom`,
 `pe_support`, `score_vs_ref`, `score_vs_next`, `bp_uncertainty`,
 `bp_point_source`, `blocks` / `blocks_point`.
 
+`merged.tab` uses those columns plus `af_cohort` at the end
+(`MERGED_COLUMNS`). `af` is each call's allele fraction, as in the original
+ARC-SV (`0.500000` heterozygous, `1.000000` homozygous, or the caller's `rho`
+when the fraction is not one half). `af_cohort` is the earlier ARC-SV2 cohort
+value, allele count / (2 × input tables), kept only because the ML filter was
+trained on it. It is not a population allele frequency. Per-chromosome
+`arcsv_out.tab` has no `af_cohort` column.
+
 ## VCF ↔ tab mapping
 
 | VCF | Source (`.tab`) | Notes |

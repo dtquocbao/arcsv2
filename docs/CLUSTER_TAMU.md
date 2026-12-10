@@ -8,7 +8,7 @@ pins that `scripts/hpc/setup_controller.sh` installs.
 
 | | |
 |:--|:--|
-| Image | `ghcr.io/dtquocbao/arcsv2:1.7.5` (default in `pull_sif.sh` and `run_label.sh`). 1.6.1 is the frozen caller-v1 baseline; every 1.7.x image gives byte-identical output to it. |
+| Image | `ghcr.io/dtquocbao/arcsv2:1.7.6` (default in `pull_sif.sh` and `run_label.sh`). 1.6.1 is the frozen caller-v1 baseline. 1.7.0–1.7.5 match it byte for byte. 1.7.6 keeps per-chromosome tables identical and writes `merged.tab` `af` as the call's own allele fraction (`af_cohort` keeps the old cohort value). |
 | SIF | `$SCRATCH/arcsv2/sif/arcsv2_<tag>.sif`, about 1.6 GB (1.6.1 was 6.7 GB) |
 | Call resources | `call_threads: 2`, `call_mem_mb: 15000` (2 real cores, billed as 2) |
 | Label resources | `label_threads: 4`, `label_mem_mb: 30000` |
@@ -25,7 +25,7 @@ environment of one job and is not written to disk):
 ```bash
 cd $SCRATCH/arcsv2/repo
 read -s T   # paste a GitHub token with read:packages
-/usr/bin/sbatch --export=ALL,ARCSV2_GHCR=ghcr.io/dtquocbao/arcsv2:1.7.5,ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.5.sif,SINGULARITY_DOCKER_USERNAME=dtquocbao,SINGULARITY_DOCKER_PASSWORD=$T scripts/hpc/pull_sif.sbatch
+/usr/bin/sbatch --export=ALL,ARCSV2_GHCR=ghcr.io/dtquocbao/arcsv2:1.7.6,ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.6.sif,SINGULARITY_DOCKER_USERNAME=dtquocbao,SINGULARITY_DOCKER_PASSWORD=$T scripts/hpc/pull_sif.sbatch
 unset T
 tail -5 $(ls -t arcsv2-pull-*.out | head -1)   # ends with "native ok" and "H1 pull OK"
 ```
@@ -135,7 +135,7 @@ runs (`git rev-parse HEAD` and `git describe --always --dirty`) in
 `$SCRATCH/arcsv2/logs/run_manifest.<timestamp>.txt`. Do not remap paths to
 `/data`. Singularity on Grace binds `/scratch`.
 
-`scripts/hpc/pull_sif.sh` pulls `ghcr.io/dtquocbao/arcsv2:1.7.5` by default (1.6.1 at
+`scripts/hpc/pull_sif.sh` pulls `ghcr.io/dtquocbao/arcsv2:1.7.6` by default (1.6.1 at
 the time of this hand-off). An anonymous
 pull returns 403 while the package is private. Export `GHCR_TOKEN` in the
 job (the script passes it to Singularity and does not write it down). If the
@@ -219,7 +219,7 @@ point `cram:` at the absolute `.cram` paths.
 After the DAG finishes, from the repo:
 
 ```bash
-export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.5.sif   # 1.6.1 at hand-off; outputs are identical
+export ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2_1.7.6.sif   # 1.6.1 at hand-off; per-chromosome tables match it
 singularity exec -B /scratch "$ARCSV2_SIF" python scripts/check_golden.py --fast \
   --results /scratch/user/dtquocbao/arcsv2/data/results_caller_v1
 singularity exec -B /scratch "$ARCSV2_SIF" python scripts/check_golden.py \
