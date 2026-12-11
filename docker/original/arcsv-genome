@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# Whole-genome driver for the unmodified `arcsv` console script.
+# This file is ours. It does not change the ARC-SV source.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: arcsv-genome -i sample.{bam,cram} -R ref.fa -o out [-G gaps.bed] [-j JOBS] [--chroms chr1,...] [--keep-work] [--filter "--min_size 50 --no_insertions"]
+
+Run the original ARC-SV once per chromosome, then filter-merge.
+
+  -i    reads: BAM is passed through; CRAM is sliced to a per-chromosome BAM
+        with samtools (the original never opens a CRAM)
+  -R    reference FASTA, with a .fai index
+  -o    output directory
+  -G    gap BED. Default: $ARCSV_GAPS_HG38 when the reads use chr* names.
+        Required when the reads use bare names (1, 2, ..., X)
+  -j    parallel chromosomes (default 4). Each arcsv call is single-threaded
+  --chroms   comma-separated list. Default: chr1-chr22 and chrX, rewritten
+        to the naming in the reads header (chr1 or 1)
+  --keep-work   keep the per-chromosome BAMs sliced from a CRAM
+  --filter   arguments forwarded to `arcsv filter-merge`
+        (default: --min_size 50 --no_insertions)
+
+A chromosome whose out/arcsv_<chrom>/arcsv_out.tab exists and is non-empty
+is skipped. filter-merge writes out/arcsv_out_filtered.tab.
+EOF
+}
+
+worker() {
+    local chrom=$1
+    local log="$OUT/logs/${chrom}.log"
+    local dest="$OUT/arcsv_${chrom}"
+    local tab="$dest/arcsv_out.tab"
+    local start end rc=0
+    local call_bam="$INPUT"
+    # Not local: the EXIT trap runs after this function returns.
+    bam=""
+    mkdir -p "$OUT/logs" "$dest"
+    start=$(date +%s)
+
+    cleanup() {
+        if [[ "${KEEP_WORK:-0}" -eq 0 && -n "${bam:-}" && "${bam:-}" != "${INPUT:-}" ]]; then
+            rm -f "$bam" "${bam}.bai"
+        fi
+    }
+    trap cleanup EXIT
+
+    {
+        echo "chromosome ${chrom}"
+        echo "start $(date -Is)"
+        if [[ -s "$tab" ]]; then
+            echo "resume: ${tab} exists and is non-empty; skipping"
+        else
+            case "${INPUT,,}" in
+                *.cram)
+                    bam="$OUT/work/${chrom}.bam"
+                    mkdir -p "$OUT/work"
+                    samtools view -b -T "$REF" -o "$bam" "$INPUT" "$chrom" || rc=$?
+                    if [[ "$rc" -eq 0 ]]; then
+                        samtools index "$bam" || rc=$?
+                    fi
+                    call_bam="$bam"
+                    ;;
+            esac
+            if [[ "$rc" -eq 0 ]]; then
+                arcsv call -i "$call_bam" -r "$chrom" -R "$REF" -G "$GAPS" -o "$dest" --overwrite || rc=$?
+            fi
+        fi
+        end=$(date +%s)
+        echo "wall_sec $((end - start))"
+        echo "exit ${rc}"
+    } >"$log" 2>&1
+
+    if [[ "$rc" -eq 0 ]]; then
+        echo 0 >"$OUT/logs/${chrom}.status"
+        echo "${chrom} ok ($(grep '^wall_sec ' "$log" | awk '{print $2}')s)" >&2
+    else
+        echo "$rc" >"$OUT/logs/${chrom}.status"
+        echo "${chrom} FAILED (see ${log})" >&2
+        exit "$rc"
+    fi
+}
+
+if [[ "${1:-}" == "--_worker" ]]; then
+    worker "${2:?chromosome required}"
+    exit 0
+fi
+
+cmdline=$(printf '%q ' "$0" "$@")
+
+INPUT=""
+REF=""
+OUT=""
+GAPS=""
+JOBS=4
+CHROMS=""
+KEEP_WORK=0
+FILTER="--min_size 50 --no_insertions"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -i) INPUT=${2:?-i needs a path}; shift 2 ;;
+        -R) REF=${2:?-R needs a path}; shift 2 ;;
+        -o) OUT=${2:?-o needs a path}; shift 2 ;;
+        -G) GAPS=${2:?-G needs a path}; shift 2 ;;
+        -j) JOBS=${2:?-j needs a number}; shift 2 ;;
+        --chroms) CHROMS=${2:?--chroms needs a list}; shift 2 ;;
+        --keep-work) KEEP_WORK=1; shift ;;
+        --filter) FILTER=${2:?--filter needs a string}; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+if [[ -z "$INPUT" || -z "$REF" || -z "$OUT" ]]; then
+    echo "arcsv-genome: -i, -R, and -o are required" >&2
+    usage >&2
+    exit 2
+fi
+if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "arcsv-genome: -j must be a positive integer (got ${JOBS})" >&2
+    exit 2
+fi
+if [[ ! -f "$INPUT" ]]; then
+    echo "arcsv-genome: reads not found: $INPUT" >&2
+    exit 2
+fi
+if [[ ! -f "$REF" ]]; then
+    echo "arcsv-genome: reference not found: $REF" >&2
+    exit 2
+fi
+if [[ ! -f "${REF}.fai" ]]; then
+    echo "arcsv-genome: reference index missing: ${REF}.fai (samtools faidx)" >&2
+    exit 2
+fi
+
+INPUT=$(realpath "$INPUT")
+REF=$(realpath "$REF")
+mkdir -p "$OUT"
+OUT=$(realpath "$OUT")
+
+sq_len() {
+    local name=$1
+    samtools view -H "$INPUT" | awk -v name="$name" -F '\t' '
+        $1 == "@SQ" {
+            sn = ""; ln = ""
+            for (i = 2; i <= NF; i++) {
+                if ($i ~ /^SN:/) sn = substr($i, 4)
+                else if ($i ~ /^LN:/) ln = substr($i, 4)
+            }
+            if (sn == name) { print ln; exit }
+        }
+    '
+}
+
+header=$(samtools view -H "$INPUT")
+style=""
+if printf '%s\n' "$header" | awk -F '\t' '$1=="@SQ"{for(i=2;i<=NF;i++) if($i=="SN:chr1") found=1} END{exit !found}'; then
+    style=chr
+elif printf '%s\n' "$header" | awk -F '\t' '$1=="@SQ"{for(i=2;i<=NF;i++) if($i=="SN:1") found=1} END{exit !found}'; then
+    style=bare
+fi
+
+if [[ -n "$CHROMS" ]]; then
+    IFS=',' read -r -a chroms <<< "$CHROMS"
+else
+    if [[ -z "$style" ]]; then
+        echo "arcsv-genome: reads header has neither chr1 nor 1; pass --chroms" >&2
+        exit 2
+    fi
+    chroms=()
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 X; do
+        if [[ "$style" == chr ]]; then
+            chroms+=("chr${n}")
+        else
+            chroms+=("$n")
+        fi
+    done
+fi
+
+for chrom in "${chroms[@]}"; do
+    if [[ -z "$chrom" || "$chrom" == */* ]]; then
+        echo "arcsv-genome: bad chromosome name: ${chrom}" >&2
+        exit 2
+    fi
+    if ! printf '%s\n' "$header" | awk -v sn="SN:${chrom}" -F '\t' '$1=="@SQ"{for(i=2;i<=NF;i++) if($i==sn) found=1} END{exit !found}'; then
+        echo "arcsv-genome: ${chrom} is not an @SQ name in $INPUT" >&2
+        exit 2
+    fi
+done
+
+if [[ -z "$GAPS" ]]; then
+    if [[ "$style" == chr ]]; then
+        GAPS=${ARCSV_GAPS_HG38:-}
+        if [[ -z "$GAPS" || ! -f "$GAPS" ]]; then
+            echo "arcsv-genome: chr* reads and no -G; ARCSV_GAPS_HG38 is unset or missing" >&2
+            exit 2
+        fi
+    else
+        echo "arcsv-genome: -G is required when the reads do not use chr* names" >&2
+        exit 2
+    fi
+fi
+if [[ ! -f "$GAPS" ]]; then
+    echo "arcsv-genome: gap file not found: $GAPS" >&2
+    exit 2
+fi
+GAPS=$(realpath "$GAPS")
+
+case "${INPUT,,}" in
+    *.cram)
+        probe=""
+        if [[ -n "$(sq_len chr1)" ]]; then
+            probe=chr1
+        elif [[ -n "$(sq_len 1)" ]]; then
+            probe=1
+        else
+            echo "arcsv-genome: CRAM header has neither chr1 nor 1; cannot check the reference" >&2
+            exit 2
+        fi
+        cram_ln=$(sq_len "$probe")
+        fai_ln=$(awk -v name="$probe" '$1 == name { print $2; exit }' "${REF}.fai")
+        if [[ -z "$fai_ln" || "$cram_ln" != "$fai_ln" ]]; then
+            echo "arcsv-genome: reference mismatch on ${probe}: CRAM LN=${cram_ln}, ${REF}.fai LN=${fai_ln:-missing}" >&2
+            echo "The CRAM and the FASTA are not the same assembly. Stopping before any call." >&2
+            exit 2
+        fi
+        ;;
+esac
+
+started=$(date -Is)
+mkdir -p "$OUT/logs" "$OUT/work"
+{
+    echo "image_version ${ARCSV_VERSION:-unknown}"
+    echo "commit ${ARCSV_COMMIT:-unknown}"
+    echo "command ${cmdline}"
+    echo "chromosomes ${chroms[*]}"
+    echo "jobs ${JOBS}"
+    echo "filter ${FILTER}"
+    echo "started ${started}"
+} >"$OUT/run_info.txt"
+
+export INPUT REF GAPS OUT KEEP_WORK
+set +e
+printf '%s\n' "${chroms[@]}" | xargs -P "$JOBS" -n 1 "$0" --_worker
+xargs_rc=$?
+set -e
+
+failed=()
+for chrom in "${chroms[@]}"; do
+    status=$(cat "$OUT/logs/${chrom}.status" 2>/dev/null || echo missing)
+    if [[ "$status" != 0 ]]; then
+        failed+=("$chrom")
+    fi
+done
+
+dirs=()
+for chrom in "${chroms[@]}"; do
+    if [[ -f "$OUT/arcsv_${chrom}/arcsv_out.tab" ]]; then
+        dirs+=("$OUT/arcsv_${chrom}")
+    fi
+done
+
+merge_rc=0
+merge_note="not run"
+if [[ ${#dirs[@]} -eq 0 ]]; then
+    merge_note="no arcsv_out.tab to merge"
+    merge_rc=1
+else
+    # shellcheck disable=SC2206
+    filter_args=( $FILTER )
+    if arcsv filter-merge "${filter_args[@]}" --outdir "$OUT" --overwrite "${dirs[@]}"; then
+        merge_note="out/arcsv_out_filtered.tab"
+    else
+        merge_rc=$?
+        merge_note="filter-merge exit ${merge_rc} (no calls left after filtering also exits 1)"
+    fi
+fi
+
+{
+    echo "image_version ${ARCSV_VERSION:-unknown}"
+    echo "commit ${ARCSV_COMMIT:-unknown}"
+    echo "command ${cmdline}"
+    echo "chromosomes ${chroms[*]}"
+    echo "jobs ${JOBS}"
+    echo "filter ${FILTER}"
+    echo "started ${started}"
+    echo "ended $(date -Is)"
+    echo "filter_merge ${merge_note}"
+    if [[ ${#failed[@]} -gt 0 ]]; then
+        echo "failed ${failed[*]}"
+    else
+        echo "failed none"
+    fi
+} >"$OUT/run_info.txt"
+
+if [[ ${#failed[@]} -gt 0 ]]; then
+    echo "arcsv-genome: failed chromosomes: ${failed[*]}" >&2
+    echo "Successful chromosomes were left in place. Logs: $OUT/logs/" >&2
+    exit 1
+fi
+if [[ "$xargs_rc" -ne 0 && ${#failed[@]} -eq 0 ]]; then
+    echo "arcsv-genome: worker launch failed (xargs exit ${xargs_rc})" >&2
+    exit 1
+fi
+if [[ "$merge_rc" -ne 0 ]]; then
+    echo "arcsv-genome: ${merge_note}" >&2
+    exit "$merge_rc"
+fi
+echo "arcsv-genome: wrote $OUT/arcsv_out_filtered.tab"

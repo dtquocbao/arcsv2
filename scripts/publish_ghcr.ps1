@@ -1,6 +1,10 @@
-# Publish to GHCR. IMAGE_NAME defaults to arcsv2 (tags: VERSION_TAG, latest-dev, ml0).
-# IMAGE_NAME=arcsv2-caller pushes VERSION_TAG and latest only, and defaults
-# SRC_IMAGE to arcsv2-caller:$VERSION_TAG.
+# Publish to GHCR.
+# IMAGE_NAME=arcsv2 (default) pushes VERSION_TAG, latest-dev, and ml0.
+# IMAGE_NAME=arcsv2-caller pushes VERSION_TAG and latest only; SRC_IMAGE defaults
+# to arcsv2-caller:$VERSION_TAG.
+# IMAGE_NAME=arcsv-original pushes VERSION_TAG and latest only; SRC_IMAGE defaults
+# to arcsv-original:$VERSION_TAG.
+# Only arcsv2 receives latest-dev and ml0. Any other name is refused.
 # Usage:
 #   $env:GHCR_USER = "dtquocbao"
 #   $env:GHCR_TOKEN = "ghp_..."   # PAT: write:packages, read:packages
@@ -21,9 +25,15 @@ if ([string]::IsNullOrWhiteSpace($VersionTag)) {
     Write-Error "VERSION_TAG is required. Refusing to default to 1.6.1, which would overwrite the baseline."
     exit 1
 }
+if ($ImageName -ne "arcsv2" -and $ImageName -ne "arcsv2-caller" -and $ImageName -ne "arcsv-original") {
+    Write-Error "IMAGE_NAME must be arcsv2, arcsv2-caller, or arcsv-original (got $ImageName). Refusing to push: only arcsv2 receives latest-dev and ml0."
+    exit 1
+}
 if ([string]::IsNullOrWhiteSpace($SrcImage)) {
     if ($ImageName -eq "arcsv2-caller") {
         $SrcImage = "arcsv2-caller:$VersionTag"
+    } elseif ($ImageName -eq "arcsv-original") {
+        $SrcImage = "arcsv-original:$VersionTag"
     } else {
         $SrcImage = "arcsv2:ml0"
     }
@@ -33,6 +43,10 @@ if ($ImageName -eq "arcsv2-caller") {
     $Tags = @($VersionTag, "latest")
     Write-Host "Reminder: build the caller image with --build-arg ARCSV2_VERSION=`$VERSION_TAG"
     Write-Host "  docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=$VersionTag -t arcsv2-caller:${VersionTag} ."
+} elseif ($ImageName -eq "arcsv-original") {
+    $Tags = @($VersionTag, "latest")
+    Write-Host "Reminder: build the original image from docker/original (no source patches)."
+    Write-Host "  docker build -t arcsv-original:${VersionTag} docker/original"
 } else {
     $Tags = @($VersionTag, "latest-dev", "ml0")
 }

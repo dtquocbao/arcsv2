@@ -17,6 +17,7 @@ ARC-SV2 is a clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., *C
 - [Quick start](#quick-start)
 - [Pipeline commands](#pipeline-commands)
 - [Caller-only image (for other labs)](#caller-only-image-for-other-labs)
+- [Original ARC-SV image](#original-arc-sv-image)
 - [Running on Grace (SLURM)](#running-on-grace-slurm)
 - [Performance on Grace](#performance-on-grace)
 - [Labels](#labels)
@@ -46,16 +47,21 @@ The Python engine is the reference implementation of §4. `arcsv2 call` defaults
 
 ## Docker images
 
-There are two images, built from the same code and released separately:
+There are three images. The first two are built from this repository and released separately. The third is the unmodified upstream ARC-SV.
 
 | Image | Contents | Size | For | Current |
 |:--|:--|--:|:--|:--|
 | `ghcr.io/dtquocbao/arcsv2` | caller, labelling, ML filter, dashboard | about 10 GB | our own work on Grace (labels, ML training, clinical mode) | 1.7.5 |
 | `ghcr.io/dtquocbao/arcsv2-caller` | caller only: BAM/CRAM in, `.tab` and VCF out, the original ARC-SV's scope | 588 MB | other labs (Dr. Bo's lab, BCM) | 1.8.1 |
+| `ghcr.io/dtquocbao/arcsv-original` | unmodified original ARC-SV v0.9.7, plus `arcsv-genome` | 530 MB | Dr. Bo's lab / BCM, head-to-head with the original | 0.9.7 |
 
-- Version numbers: full image 1.7.x, caller image 1.8.x. Publish one without the other when only one has changed.
+- Version numbers: full image 1.7.x, caller image 1.8.x, original image the upstream version (0.9.7). Publish one without the others when only one has changed. `latest-dev` and `ml0` are pushed only for `arcsv2`.
 - `af` in `merged.tab`: from caller 1.8.1 it is each call's own allele fraction (0.5 / 1.0), as in the original ARC-SV; the earlier cohort value is kept as the last column, `af_cohort`. The full image gets the same change at its next release (1.7.6). Until then it writes the old format, and the ML filter reads both formats the same way.
-- Build files: `Dockerfile` (full), `Dockerfile.caller` (caller). Details: [Caller-only image](#caller-only-image-for-other-labs) and [Running on Grace](#running-on-grace-slurm).
+- Build files: `Dockerfile` (full), `Dockerfile.caller` (caller), `docker/original/` (original). Details: [Caller-only image](#caller-only-image-for-other-labs), [Original ARC-SV image](#original-arc-sv-image), and [Running on Grace](#running-on-grace-slurm).
+
+## Original ARC-SV image
+
+`ghcr.io/dtquocbao/arcsv-original:0.9.7` is SUwonglab/arcsv v0.9.7 at commit `afdd9e52952d8a23c559f6faadab3efe11c9b4eb`, installed from that commit's lock file with no source patches. `arcsv call` is still one chromosome. `arcsv-genome` runs the chromosomes in parallel, converts a CRAM to a per-chromosome BAM first, and finishes with `arcsv filter-merge` (`out/arcsv_out_filtered.tab`, default `--min_size 50 --no_insertions`). Commands, the CRAM note, and PBS/Slurm examples: [docs/ORIGINAL_IMAGE.md](docs/ORIGINAL_IMAGE.md).
 
 ## Install
 

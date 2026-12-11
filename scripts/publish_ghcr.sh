@@ -8,7 +8,7 @@
 #   export VERSION_TAG=1.7.4            # required. 1.6.1 is the frozen baseline.
 #   bash scripts/publish_ghcr.sh
 #
-# IMAGE_NAME defaults to arcsv2, which pushes:
+# IMAGE_NAME=arcsv2 (the default) pushes:
 #   ghcr.io/$GHCR_USER/arcsv2:$VERSION_TAG
 #   ghcr.io/$GHCR_USER/arcsv2:latest-dev
 #   ghcr.io/$GHCR_USER/arcsv2:ml0
@@ -16,6 +16,11 @@
 #   ghcr.io/$GHCR_USER/arcsv2-caller:$VERSION_TAG
 #   ghcr.io/$GHCR_USER/arcsv2-caller:latest
 # and defaults SRC_IMAGE to arcsv2-caller:$VERSION_TAG.
+# IMAGE_NAME=arcsv-original pushes only:
+#   ghcr.io/$GHCR_USER/arcsv-original:$VERSION_TAG
+#   ghcr.io/$GHCR_USER/arcsv-original:latest
+# and defaults SRC_IMAGE to arcsv-original:$VERSION_TAG.
+# Only arcsv2 receives latest-dev and ml0. Any other name is refused.
 #
 # After push, make the package public (one-time) so Grace can pull without a token:
 #   gh api --method PUT -H "Accept: application/vnd.github+json" \
@@ -29,21 +34,37 @@ if [[ -z "${VERSION_TAG:-}" ]]; then
   echo "VERSION_TAG is required. Refusing to default to 1.6.1, which would overwrite the baseline." >&2
   exit 1
 fi
+case "$IMAGE_NAME" in
+  arcsv2|arcsv2-caller|arcsv-original) ;;
+  *)
+    echo "IMAGE_NAME must be arcsv2, arcsv2-caller, or arcsv-original (got ${IMAGE_NAME})." >&2
+    echo "Refusing to push: only arcsv2 receives latest-dev and ml0." >&2
+    exit 1
+    ;;
+esac
 if [[ -z "${SRC_IMAGE:-}" ]]; then
-  if [[ "$IMAGE_NAME" == "arcsv2-caller" ]]; then
-    SRC_IMAGE="arcsv2-caller:${VERSION_TAG}"
-  else
-    SRC_IMAGE="arcsv2:ml0"
-  fi
+  case "$IMAGE_NAME" in
+    arcsv2-caller) SRC_IMAGE="arcsv2-caller:${VERSION_TAG}" ;;
+    arcsv-original) SRC_IMAGE="arcsv-original:${VERSION_TAG}" ;;
+    arcsv2) SRC_IMAGE="arcsv2:ml0" ;;
+  esac
 fi
 REGISTRY="ghcr.io/${GHCR_USER}/${IMAGE_NAME}"
-if [[ "$IMAGE_NAME" == "arcsv2-caller" ]]; then
-  TAGS=("$VERSION_TAG" latest)
-  echo "Reminder: build the caller image with --build-arg ARCSV2_VERSION=\$VERSION_TAG" >&2
-  echo "  docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=${VERSION_TAG} -t arcsv2-caller:${VERSION_TAG} ." >&2
-else
-  TAGS=("$VERSION_TAG" latest-dev ml0)
-fi
+case "$IMAGE_NAME" in
+  arcsv2-caller)
+    TAGS=("$VERSION_TAG" latest)
+    echo "Reminder: build the caller image with --build-arg ARCSV2_VERSION=\$VERSION_TAG" >&2
+    echo "  docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=${VERSION_TAG} -t arcsv2-caller:${VERSION_TAG} ." >&2
+    ;;
+  arcsv-original)
+    TAGS=("$VERSION_TAG" latest)
+    echo "Reminder: build the original image from docker/original (no source patches)." >&2
+    echo "  docker build -t arcsv-original:${VERSION_TAG} docker/original" >&2
+    ;;
+  arcsv2)
+    TAGS=("$VERSION_TAG" latest-dev ml0)
+    ;;
+esac
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "docker not found" >&2

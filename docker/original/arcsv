@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Dispatch for the unmodified console script at /opt/arcsv/.venv/bin/arcsv.
+# Upstream defines --version only on the call subcommand. This does not edit
+# that source: a bare `arcsv --version` is forwarded to `arcsv call --version`.
+set -euo pipefail
+
+real=/opt/arcsv/.venv/bin/arcsv
+
+if [[ $# -eq 1 && ( "$1" == "--version" || "$1" == "-V" ) ]]; then
+    exec "$real" call --version
+fi
+
+exec "$real" "$@"
