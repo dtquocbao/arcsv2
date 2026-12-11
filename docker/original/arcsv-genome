@@ -74,7 +74,7 @@ worker() {
 
     if [[ "$rc" -eq 0 ]]; then
         echo 0 >"$OUT/logs/${chrom}.status"
-        echo "${chrom} ok ($(grep '^wall_sec ' "$log" | awk '{print $2}')s)" >&2
+        echo "${chrom} ok ($(awk '/^wall_sec / { print $2 }' "$log")s)" >&2
     else
         echo "$rc" >"$OUT/logs/${chrom}.status"
         echo "${chrom} FAILED (see ${log})" >&2
@@ -96,6 +96,7 @@ GAPS=""
 JOBS=4
 CHROMS=""
 KEEP_WORK=0
+CHECK_ONLY=0
 FILTER="--min_size 50 --no_insertions"
 
 while [[ $# -gt 0 ]]; do
@@ -107,6 +108,7 @@ while [[ $# -gt 0 ]]; do
         -j) JOBS=${2:?-j needs a number}; shift 2 ;;
         --chroms) CHROMS=${2:?--chroms needs a list}; shift 2 ;;
         --keep-work) KEEP_WORK=1; shift ;;
+        --check-only) CHECK_ONLY=1; shift ;;
         --filter) FILTER=${2:?--filter needs a string}; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -140,25 +142,39 @@ REF=$(realpath "$REF")
 mkdir -p "$OUT"
 OUT=$(realpath "$OUT")
 
+# Read the header once. Do not pipe it into awk: under pipefail, an awk
+# `exit` before EOF makes samtools die with SIGPIPE (exit 141, or 13).
+header=$(samtools view -H "$INPUT")
+
 sq_len() {
     local name=$1
-    samtools view -H "$INPUT" | awk -v name="$name" -F '\t' '
+    awk -v name="$name" -F '\t' '
         $1 == "@SQ" {
             sn = ""; ln = ""
             for (i = 2; i <= NF; i++) {
                 if ($i ~ /^SN:/) sn = substr($i, 4)
                 else if ($i ~ /^LN:/) ln = substr($i, 4)
             }
-            if (sn == name) { print ln; exit }
+            if (sn == name && length(out) == 0) out = ln
         }
-    '
+        END { print out }
+    ' <<< "$header"
 }
 
-header=$(samtools view -H "$INPUT")
+header_has_sq() {
+    local sn="SN:$1"
+    awk -v sn="$sn" -F '\t' '
+        $1 == "@SQ" {
+            for (i = 2; i <= NF; i++) if ($i == sn) found = 1
+        }
+        END { exit !found }
+    ' <<< "$header"
+}
+
 style=""
-if printf '%s\n' "$header" | awk -F '\t' '$1=="@SQ"{for(i=2;i<=NF;i++) if($i=="SN:chr1") found=1} END{exit !found}'; then
+if header_has_sq chr1; then
     style=chr
-elif printf '%s\n' "$header" | awk -F '\t' '$1=="@SQ"{for(i=2;i<=NF;i++) if($i=="SN:1") found=1} END{exit !found}'; then
+elif header_has_sq 1; then
     style=bare
 fi
 
@@ -184,7 +200,7 @@ for chrom in "${chroms[@]}"; do
         echo "arcsv-genome: bad chromosome name: ${chrom}" >&2
         exit 2
     fi
-    if ! printf '%s\n' "$header" | awk -v sn="SN:${chrom}" -F '\t' '$1=="@SQ"{for(i=2;i<=NF;i++) if($i==sn) found=1} END{exit !found}'; then
+    if ! header_has_sq "$chrom"; then
         echo "arcsv-genome: ${chrom} is not an @SQ name in $INPUT" >&2
         exit 2
     fi
@@ -220,7 +236,7 @@ case "${INPUT,,}" in
             exit 2
         fi
         cram_ln=$(sq_len "$probe")
-        fai_ln=$(awk -v name="$probe" '$1 == name { print $2; exit }' "${REF}.fai")
+        fai_ln=$(awk -v name="$probe" '$1 == name && length(out) == 0 { out = $2 } END { print out }' "${REF}.fai")
         if [[ -z "$fai_ln" || "$cram_ln" != "$fai_ln" ]]; then
             echo "arcsv-genome: reference mismatch on ${probe}: CRAM LN=${cram_ln}, ${REF}.fai LN=${fai_ln:-missing}" >&2
             echo "The CRAM and the FASTA are not the same assembly. Stopping before any call." >&2
@@ -228,6 +244,11 @@ case "${INPUT,,}" in
         fi
         ;;
 esac
+
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+    echo "header checks ok"
+    exit 0
+fi
 
 started=$(date -Is)
 mkdir -p "$OUT/logs" "$OUT/work"
