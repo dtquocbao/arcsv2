@@ -209,6 +209,61 @@ def _hanging_probability(
     return mass * anchored_p * 0.5 + (1.0 - mass) * base
 
 
+def hanging_trace_fields(
+    u: int,
+    v: int,
+    read: EdgeRead,
+    path: tuple[int, ...],
+    blocks: list[HapBlock],
+    lib: LibraryModel,
+) -> dict[str, int | float | None]:
+    """Anchor, ``which[0]``, and overlap mass for one hanging read.
+
+    ARC-SV2 does not store the read's orientation. The anchored vertex is the
+    one ``_hanging_probability`` uses (the out-vertex). Calling this does not
+    change that probability or the path score.
+    """
+    anchored = v if v % 2 == 1 else u
+    which = [i for i, node in enumerate(path) if node == anchored]
+    which0 = which[0] if which else None
+    return {
+        "anchored": anchored,
+        "which0": which0,
+        "mass": _hanging_overlap_mass(read, path, blocks, lib, which),
+    }
+
+
+def _hanging_overlap_mass(
+    read: EdgeRead,
+    path: tuple[int, ...],
+    blocks: list[HapBlock],
+    lib: LibraryModel,
+    which: list[int],
+) -> float:
+    """Overlap mass inside ``_hanging_probability``. Zero when that term is not applied."""
+    if not which or not _path_has_insertion(path, blocks):
+        return 0.0
+    rlen = read.mate_len if read.mate_len > 0 else lib.read_len_long
+    intervals, _, _ = get_insertion_overlap_positions(path, blocks, rlen)
+    if not list(intervals):
+        return 0.0
+    idx = which[0]
+    block_5 = sum(len(blocks[path[i] // 2]) for i in range(0, idx - 1, 2))
+    if idx % 2 != path[idx] % 2:
+        block_5 += len(blocks[path[idx] // 2])
+    offset = read.offset
+    mass = 0.0
+    if idx % 2 == 1:
+        overall = -block_5 + offset + rlen
+        for interval in intervals:
+            mass += max(0.0, _cdf(lib, interval.hi + overall - 1) - _cdf(lib, interval.lo + overall))
+    else:
+        overall = block_5 + offset
+        for interval in intervals:
+            mass += max(0.0, _cdf(lib, -interval.lo + overall - 1) - _cdf(lib, -interval.hi + overall))
+    return mass
+
+
 @dataclass
 class ScoredPath:
     path: tuple[int, ...]

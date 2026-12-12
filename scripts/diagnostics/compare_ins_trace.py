@@ -2,8 +2,12 @@
 
 One row per original-tested candidate, plus ARC-SV2 candidates the original
 did not test. Match chromosome and position within 50 bp. ``first_difference``
-is the earliest stage that diverges. Float noise in the likelihoods is not a
-stage; a likelihood difference is a place/skip flip or a missing ref_ll.
+is the earliest stage that diverges. Soft-clip clusters below
+``min_softclip_support`` are ignored. A width difference is that stage only
+when the q99 shadow changes the place/skip decision; otherwise the stage is
+the first later one where the decision changes. Float noise in the
+likelihoods is not a stage; a likelihood difference is a place/skip flip or
+a missing ref_ll. ``gain_orig`` and ``gain_arcsv2`` are best minus ``ref_ll``.
 """
 
 from __future__ import annotations
@@ -47,6 +51,8 @@ COLUMNS = [
     "arcsv2_ref_ll",
     "orig_best",
     "arcsv2_best",
+    "gain_orig",
+    "gain_arcsv2",
     "orig_chosen",
     "orig_chosen_logged",
     "arcsv2_chosen",
@@ -84,6 +90,8 @@ COLUMNS = [
 _MATCH_BP = 50
 _MATCH_CLIP = 10
 _SITE_BP = 1000
+# CallConfig.min_softclip_support. Clusters below this do not enter a breakpoint.
+_MIN_SOFTCLIP_SUPPORT = 2
 
 
 def load_table(directory: Path, name: str) -> list[dict[str, str]]:
@@ -189,7 +197,10 @@ def _clips_near(rows, chrom: str, pos: int, radius: int = _MATCH_BP):
         if row.get("chrom") != chrom or not _kind(row, "clip"):
             continue
         start = _int(row.get("start"))
+        count = _int(row.get("n_reads"))
         if start is None or abs(start - pos) > radius:
+            continue
+        if count is None or count < _MIN_SOFTCLIP_SUPPORT:
             continue
         found.append(row)
     return found
@@ -274,7 +285,9 @@ def _hypothesis(stage: str, clip_counts_differ: bool, shadow: str) -> str:
             return "H2"
         if both:
             return "H3"
-        return "H2/H3"
+        # Neither shadow flips the call. The remaining suspect is the
+        # hanging-read anchor (H6). The likelihood itself is not changed.
+        return "H6"
     return {
         "soft-clip cluster": "H4",
         "candidate": "H1",
@@ -286,6 +299,23 @@ def _hypothesis(stage: str, clip_counts_differ: bool, shadow: str) -> str:
         "output row": "H5",
         "same": "same",
     }[stage]
+
+
+def _q99_changes_decision(record: dict) -> bool:
+    """True when the q99-width shadow places an insertion the applied score does not, or the reverse."""
+    shadow = record.get("shadow_flip") or ""
+    if shadow in ("", "NA"):
+        return False
+    parts = set(shadow.split(","))
+    # The width-only shadow. both_q99 also changes which reads are scored.
+    return "q99" in parts
+
+
+def _gain(best: str, ref: str) -> str:
+    best_n, ref_n = _float(best), _float(ref)
+    if best_n is None or ref_n is None:
+        return "NA"
+    return f"{best_n - ref_n:.6f}"
 
 
 def _differs(left, right) -> bool:
@@ -306,10 +336,10 @@ def _first_difference(record: dict, clips_differ: bool, bp_missing: bool, clip_c
         if record["orig_tested"] == "1" and record["arcsv2_tested"] == "1":
             return "boundary"
     orig_width, a2_width = _int(record["orig_width"]), _int(record["arcsv2_width"])
-    if orig_width != a2_width:
+    if orig_width != a2_width and _q99_changes_decision(record):
         return "window/width"
-    if _int(record["orig_n_reads"]) != _int(record["arcsv2_n_reads"]):
-        return "reads"
+    # Read count and width are not the decision. The next stages are the
+    # place/skip call and the chosen size.
     orig_chosen, a2_chosen = _placed(record["orig_chosen"]), _placed(record["arcsv2_chosen"])
     orig_ref, a2_ref = record["orig_ref_ll"], record["arcsv2_ref_ll"]
     if orig_chosen != a2_chosen or (orig_ref == "NA") != (a2_ref == "NA"):
@@ -389,6 +419,8 @@ def _row_for(orig_ins, a2_ins, orig_rows, a2_rows) -> dict[str, str]:
     a2_locus = None if anchor is None else _locus_for(a2_rows, chrom, anchor)
     _fill_tool(record, "orig", orig_ins, orig_bp, orig_locus)
     _fill_tool(record, "arcsv2", a2_ins, a2_bp, a2_locus)
+    record["gain_orig"] = _gain(record["orig_best"], record["orig_ref_ll"])
+    record["gain_arcsv2"] = _gain(record["arcsv2_best"], record["arcsv2_ref_ll"])
     if a2_ins:
         record["arcsv2_q99"] = _na(a2_ins.get("q99"))
         record["arcsv2_width_q99"] = _na(a2_ins.get("width_q99"))
@@ -516,8 +548,12 @@ def write_readme(path: Path, rows, chroms: set[str], baselines: dict[str, str] |
         "",
         "Per-site verdict from this run's `bp.tsv`, `ins_test.tsv`, and `locus.tsv`.",
         "The first difference is the earliest stage that diverges.",
+        "Soft-clip clusters below min_softclip_support (2) are ignored.",
+        "Width is the first difference only when the q99 shadow changes the decision.",
+        "gain_orig and gain_arcsv2 are the winning score minus ref_ll.",
         "H1 sites tested, H2 search width, H3 which reads enter the test,",
-        "H4 soft-clip counts, H5 locus outcome after the test.",
+        "H4 soft-clip counts, H5 locus outcome after the test,",
+        "H6 the hanging-read anchor when the call differs and no shadow flips.",
         "A shadow flip is an ARC-SV2 rescore (q99 width, both-ends reads, or both)",
         "that places an insertion when the applied score did not, or the reverse.",
         "The shadow is logged and not applied.",

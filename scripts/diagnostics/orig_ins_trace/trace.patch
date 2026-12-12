@@ -1,5 +1,87 @@
+diff --git a/arcsv/breakpoint_merge.py b/arcsv/breakpoint_merge.py
+index 569351a..c106cb1 100644
+--- a/arcsv/breakpoint_merge.py
++++ b/arcsv/breakpoint_merge.py
+@@ -127,6 +127,8 @@ def merge_breakpoints(opts, softclips, splits, disc_bp):
+             max_distance=opts["max_softclip_merge_distance"],
+         )
+ 
++    _trace_softclips(opts, softclips_merged)
++
+     # find in(v/s)ersion microhomologies
+     softclip_loc_left = list(softclips_merged[LEFT].keys())
+     softclip_loc_left.sort()
+@@ -444,6 +446,68 @@ def valid_insertion_inversion_microhomology(softclip_left, softclip_right):
+     return diff > 0 and leftover_left > 0 and leftover_right > 0
+ 
+ 
++def _trace_softclips(opts, softclips_merged):
++    """Log merged soft-clip clusters when ARCSV_TRACE_INS is set. No-op otherwise."""
++    import os
++
++    directory = os.environ.get("ARCSV_TRACE_INS") or ""
++    if not directory:
++        return
++    raw = os.environ.get("ARCSV_TRACE_WINDOWS") or ""
++    chrom = opts.get("chromosome", "")
++    windows = []
++    for piece in raw.split(","):
++        item = piece.strip()
++        if ":" not in item:
++            continue
++        name, span = item.split(":", 1)
++        left, right = span.split("-", 1)
++        a, b = int(left), int(right)
++        if b < a:
++            a, b = b, a
++        if name == chrom:
++            windows.append((a, b))
++    if not windows:
++        return
++    os.makedirs(directory, exist_ok=True)
++    path = os.path.join(directory, "bp.tsv")
++    new_file = not os.path.exists(path) or os.path.getsize(path) == 0
++    with open(path, "a" if not new_file else "w") as handle:
++        if new_file:
++            handle.write(
++                "kind\tchrom\tstart\tend\tn_clip_left\tn_clip_right\tn_split\t"
++                "n_softclip\tdrp_types\tclip_pos\tcandidate\tafter\tblock_end\t"
++                "side\tn_reads\n"
++            )
++        for orientation, side in ((LEFT, "L"), (RIGHT, "R")):
++            for pos, cluster in softclips_merged[orientation].items():
++                if not any(left <= pos <= right for left, right in windows):
++                    continue
++                count = getattr(cluster, "num_reads", 0)
++                handle.write(
++                    "\t".join(
++                        [
++                            "clip",
++                            chrom,
++                            str(pos),
++                            str(pos),
++                            "NA",
++                            "NA",
++                            "NA",
++                            "NA",
++                            "NA",
++                            "NA",
++                            "NA",
++                            "NA",
++                            "NA",
++                            side,
++                            str(count),
++                        ]
++                    )
++                    + "\n"
++                )
++
++
+ def test_get_closeby_pairs():
+     assert get_closeby_pairs([0], [100], 5) == []
+     assert get_closeby_pairs([0, 3, 4], [6, 7], 5) == [(3, 6), (3, 7), (4, 6), (4, 7)]
 diff --git a/arcsv/sv_inference.py b/arcsv/sv_inference.py
-index 04afd2f..cb5582b 100644
+index 04afd2f..3ff6634 100644
 --- a/arcsv/sv_inference.py
 +++ b/arcsv/sv_inference.py
 @@ -49,6 +49,7 @@ def do_inference(
@@ -22,7 +104,7 @@ index 04afd2f..cb5582b 100644
              continue
  
          ref_path = reference_path(lower, upper)
-@@ -221,6 +227,13 @@ def do_inference(
+@@ -221,6 +227,18 @@ def do_inference(
                  print(
                      f"[inference] possible {insertion_len[b]} bp insertion following block {b} (position {blocks[b].end})"
                  )
@@ -33,10 +115,15 @@ index 04afd2f..cb5582b 100644
 +                test_homozygous_likelihoods, test_heterozygous_likelihoods,
 +                insertion_len[b], insert_cdfs,
 +            )
++            _trace.dump_reads(
++                blocks, b, edges, ref_path, test_path, test_block,
++                insert_dists, insert_cdfs, insert_cdf_sums, class_probs,
++                rlen_stats, pi_robust,
++            )
  
      # add potential insertions to the graph
      for b in range(0, len(blocks) - 1):
-@@ -352,6 +365,10 @@ def do_inference(
+@@ -352,6 +370,10 @@ def do_inference(
          )
  
          if skip_this_region:
@@ -47,7 +134,7 @@ index 04afd2f..cb5582b 100644
              continue
  
          if opts["verbosity"] > 1:
-@@ -555,6 +572,11 @@ def do_inference(
+@@ -555,6 +577,11 @@ def do_inference(
                  print("")
                  print("-" * 60)
                  print("")
@@ -59,7 +146,7 @@ index 04afd2f..cb5582b 100644
              continue
  
          nb, np1, np2 = simplify_blocks_diploid(blocks, path1, path2)
-@@ -625,6 +647,11 @@ def do_inference(
+@@ -625,6 +652,11 @@ def do_inference(
              print("")
          sv_outfile.write(outlines)
          split_outfile.write(splitlines)
@@ -71,7 +158,7 @@ index 04afd2f..cb5582b 100644
          for line in vcflines:
              pos = int(line.split("\t")[1])
              vcf_out.append((pos, line))
-@@ -725,6 +752,7 @@ def do_inference(
+@@ -725,6 +757,7 @@ def do_inference(
      ):
          output_file.close()
  
@@ -79,7 +166,7 @@ index 04afd2f..cb5582b 100644
      return do_inference_insertion_time
  
  
-@@ -1500,3 +1528,275 @@ def test_is_adj_satisfied():
+@@ -1500,3 +1533,628 @@ def test_is_adj_satisfied():
      assert is_adj_satisfied(a, [3, 2, 1], 2)
      assert not is_adj_satisfied(a, [2, 1], 2)
      assert not is_adj_satisfied(a, [3, 2, 1], 0)
@@ -96,6 +183,7 @@ index 04afd2f..cb5582b 100644
 +        self._bp = None
 +        self._ins = None
 +        self._locus = None
++        self._reads = None
 +        self._sizes = []
 +        if not self.active:
 +            return
@@ -112,9 +200,11 @@ index 04afd2f..cb5582b 100644
 +                a, b = b, a
 +            self.windows.append((name, a, b))
 +        self._bp = self._open("bp.tsv", _BP_HEADER, append=True)
++        if os.environ.get("ARCSV_TRACE_READS"):
++            self._reads = self._open("reads.tsv", _READS_HEADER, append=False)
 +
 +    def close(self):
-+        for handle in (self._bp, self._ins, self._locus):
++        for handle in (self._bp, self._ins, self._locus, self._reads):
 +            if handle is not None:
 +                handle.close()
 +
@@ -351,89 +441,357 @@ index 04afd2f..cb5582b 100644
 +        self._locus.flush()
 +
 +
++    def _near_read_site(self, chrom, pos):
++        sites = (("chr20", 63441144), ("chr13", 60888201), ("chr20", 63235393))
++        best = None
++        best_d = None
++        for name, site in sites:
++            if name != chrom:
++                continue
++            dist = abs(int(pos) - site)
++            if dist <= 20 and (best_d is None or dist < best_d):
++                best = "%s:%d" % (name, site)
++                best_d = dist
++        return best
++
++    def dump_reads(
++        self,
++        blocks,
++        b,
++        edges,
++        ref_path,
++        test_path,
++        test_block,
++        insert_dists,
++        insert_cdfs,
++        insert_cdf_sums,
++        class_probs,
++        rlen_stats,
++        pi_robust,
++    ):
++        # Second score for reads.tsv only. Restores test_block.end. Does not
++        # change insertion_len or the likelihood the caller already applied.
++        if self._reads is None:
++            return
++        try:
++            self._dump_reads_site(
++                blocks, b, edges, ref_path, test_path, test_block,
++                insert_dists, insert_cdfs, insert_cdf_sums, class_probs,
++                rlen_stats, pi_robust,
++            )
++        except Exception as exc:
++            import sys
++
++            sys.stderr.write("ARCSV_TRACE_READS skipped a site: %s\n" % exc)
++
++    def _dump_reads_site(
++        self,
++        blocks,
++        b,
++        edges,
++        ref_path,
++        test_path,
++        test_block,
++        insert_dists,
++        insert_cdfs,
++        insert_cdf_sums,
++        class_probs,
++        rlen_stats,
++        pi_robust,
++    ):
++        block = blocks[b]
++        chrom = getattr(block, "chrom", None) or self.chrom
++        pos = int(block.end)
++        site = self._near_read_site(chrom, pos)
++        if site is None:
++            return
++        self._write_read_path(
++            site,
++            "ref",
++            pos,
++            edges,
++            ref_path,
++            blocks,
++            insert_dists,
++            insert_cdfs,
++            insert_cdf_sums,
++            class_probs,
++            rlen_stats,
++            pi_robust,
++        )
++        saved = test_block.end
++        try:
++            test_block.end = 316
++            self._write_read_path(
++                site,
++                "ins316",
++                pos,
++                edges,
++                test_path,
++                blocks + [test_block],
++                insert_dists,
++                insert_cdfs,
++                insert_cdf_sums,
++                class_probs,
++                rlen_stats,
++                pi_robust,
++            )
++        finally:
++            test_block.end = saved
++
++    def _write_read_path(
++        self,
++        site,
++        path_name,
++        pos,
++        edges,
++        path,
++        blocks,
++        insert_dists,
++        insert_cdfs,
++        insert_cdf_sums,
++        class_probs,
++        rlen_stats,
++        pi_robust,
++    ):
++        from arcsv.sv_inference_insertions import (
++            get_insertion_overlap_positions,
++            get_overlap_insertion_probabilities,
++        )
++
++        likelihood, _norm_consts, lib_norm_consts, lib_counts = compute_likelihood(
++            edges,
++            path,
++            blocks,
++            insert_dists,
++            insert_cdfs,
++            insert_cdf_sums,
++            class_probs,
++            rlen_stats,
++            start=0,
++        )
++        classes = (
++            "concordant",
++            "discordant",
++            "hanging-unmapped",
++            "hanging-distant",
++            "split",
++        )
++        sums = dict((name, 0.0) for name in classes)
++        log_ps = []
++        normalizer = 0.0
++        pending = []
++        for edge in edges:
++            if not edge["offset"]:
++                continue
++            v1, v2 = min(edge.tuple), max(edge.tuple)
++            hanging = set(edge["which_hanging"])
++            dists, adj1_satisfied, adj2_satisfied = get_block_distances_between_nodes(
++                path,
++                blocks,
++                v1,
++                v2,
++                set(edge["adj1"]),
++                set(edge["adj2"]),
++            )
++            self_adj = None
++            if hanging and dists:
++                zero = [i for i in range(len(dists)) if dists[i] == 0][0]
++                self_adj = dict(
++                    (adj, adj1_satisfied[adj][zero]) for adj in adj1_satisfied
++                )
++            block_i = int(floor(v1 / 2))
++            if block_i < len(blocks):
++                block_start = str(int(blocks[block_i].start))
++                block_end = str(int(blocks[block_i].end))
++            else:
++                block_start = "NA"
++                block_end = "NA"
++            ref_step = v2 == v1 + 1 and (v1 % 2) == 1
++            i_pmap = 0
++            for i in range(len(edge["offset"])):
++                lib_idx = edge["lib"][i]
++                offset = edge["offset"][i]
++                g = lib_norm_consts[lib_idx]
++                read_norm = -log(g + 1e-10)
++                if i in hanging:
++                    h_i = edge["which_hanging"].index(i)
++                    orientation = int(edge["hanging_orientation"][h_i])
++                    distant = bool(edge["hanging_is_distant"][h_i])
++                    rlen = edge["hanging_rlen"][h_i]
++                    anchored = v2 if orientation == 1 else v1
++                    which = [j for j in range(len(path)) if path[j] == anchored]
++                    which0 = which[0] if which else None
++                    if not dists:
++                        prob = 0.0
++                        mass = 0.0
++                    else:
++                        mass, prob = _orig_hanging_prob(
++                            edge,
++                            h_i,
++                            path,
++                            blocks,
++                            insert_cdfs,
++                            anchored,
++                            rlen,
++                            offset,
++                            lib_idx,
++                            distant,
++                            which0,
++                            self_adj,
++                            get_insertion_overlap_positions,
++                            get_overlap_insertion_probabilities,
++                        )
++                    klass = "hanging-distant" if distant else "hanging-unmapped"
++                    strand = str(orientation)
++                    which_txt = "NA" if which0 is None else str(which0)
++                    mass_txt = "%.6f" % mass
++                    mate_txt = str(int(rlen))
++                    anchored_txt = str(anchored)
++                else:
++                    adj1 = edge["adj1"][i]
++                    adj2 = edge["adj2"][i]
++                    pmapped = edge["pmapped"][i_pmap]
++                    i_pmap += 1
++                    prob = 0.0
++                    for j in range(len(dists)):
++                        if adj1_satisfied[adj1][j] and adj2_satisfied[adj2][j]:
++                            prob += insert_dists[lib_idx](dists[j] + offset)
++                    prob *= pmapped
++                    klass = "concordant" if ref_step else "discordant"
++                    strand = "NA"
++                    orientation = "NA"
++                    which_txt = "NA"
++                    mass_txt = "NA"
++                    mate_txt = "NA"
++                    anchored_txt = "NA"
++                log_p = log(pi_robust + (1.0 - pi_robust) * prob)
++                log_ps.append(log_p)
++                sums[klass] = sums.get(klass, 0.0) + log_p
++                normalizer += read_norm
++                pending.append(
++                    [
++                        "read",
++                        site,
++                        "original",
++                        path_name,
++                        str(pos),
++                        "e%d-%d:%d" % (v1, v2, i),
++                        klass,
++                        str(block_i),
++                        block_start,
++                        block_end,
++                        strand,
++                        str(orientation),
++                        anchored_txt,
++                        which_txt,
++                        str(int(offset)),
++                        mate_txt,
++                        mass_txt,
++                        "%.6f" % prob,
++                        "%.6f" % log_p,
++                        "",
++                        "",
++                        "",
++                        "",
++                        "",
++                        "",
++                        "",
++                    ]
++                )
++        real_ll = haploid_likelihood(
++            likelihood, lib_norm_consts, lib_counts, pi_robust
++        )
++        built = (sum(log_ps) + normalizer) if log_ps else real_ll
++        # Prefer the walk when it matches the caller's haploid likelihood.
++        # A mismatch means this dump missed a read; keep the caller's total
++        # in path_ll so the gap is visible next to the class sums.
++        path_ll = built if abs(built - real_ll) < 1e-3 else real_ll
++        for fields in pending:
++            self._reads.write("\t".join(fields) + "\n")
++        summary = [
++            "summary",
++            site,
++            "original",
++            path_name,
++            str(pos),
++            "SUMMARY",
++            "all",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++            "NA",
++        ]
++        for name in classes:
++            summary.append("%.6f" % sums[name])
++        summary.append("%.6f" % normalizer)
++        summary.append("%.6f" % path_ll)
++        self._reads.write("\t".join(summary) + "\n")
++        self._reads.flush()
++
++
++def _orig_hanging_prob(
++    edge,
++    h_i,
++    path,
++    blocks,
++    insert_cdfs,
++    anchored,
++    rlen,
++    offset,
++    lib_idx,
++    distant,
++    which0,
++    self_adj,
++    get_insertion_overlap_positions,
++    get_overlap_insertion_probabilities,
++):
++    pm = edge["hanging_pmappable"][h_i]
++    panchored = pm[0] + pm[1] + pm[3]
++    base = pm[1 + 2 * int(distant)]
++    adj = edge["adj1"][edge["which_hanging"][h_i]]
++    mass = 0.0
++    if which0 is None:
++        prob = base
++    else:
++        ov, ov_d, ov_t = get_insertion_overlap_positions(path, blocks, rlen)
++        pr_both, pr_d, pr_t, _intervals = get_overlap_insertion_probabilities(
++            path,
++            blocks,
++            ov,
++            ov_d,
++            ov_t,
++            anchored,
++            [offset],
++            rlen,
++            [lib_idx],
++            insert_cdfs,
++        )
++        width = pr_both.shape[1] if hasattr(pr_both, "shape") else 0
++        if width > 0:
++            mass = float(pr_both[0, 0] + pr_d[0, 0] + pr_t[0, 0])
++        prob = mass * panchored * 0.5 + (1.0 - mass) * base
++    if self_adj is not None and not self_adj.get(adj, True):
++        prob = 0.0
++    return mass, prob
++
++_READS_HEADER = (
++    "kind\tsite\ttool\tpath\tbp\tread_key\tread_class\tblock\tblock_start\tblock_end\t"
++    "strand\torientation\tanchored\twhich0\toffset\tmate_len\toverlap_mass\t"
++    "probability\tlog_probability\t"
++    "sum_concordant\tsum_discordant\tsum_hanging_unmapped\tsum_hanging_distant\t"
++    "sum_split\tnormalizer\tpath_ll"
++)
++
 +_BP_HEADER = (
 +    "kind\tchrom\tstart\tend\tn_clip_left\tn_clip_right\tn_split\t"
 +    "n_softclip\tdrp_types\tclip_pos\tcandidate\tafter\tblock_end\tside\tn_reads"
 +)
-diff --git a/arcsv/breakpoint_merge.py b/arcsv/breakpoint_merge.py
-index 569351a..c106cb1 100644
---- a/arcsv/breakpoint_merge.py
-+++ b/arcsv/breakpoint_merge.py
-@@ -127,6 +127,8 @@ def merge_breakpoints(opts, softclips, splits, disc_bp):
-             max_distance=opts["max_softclip_merge_distance"],
-         )
- 
-+    _trace_softclips(opts, softclips_merged)
-+
-     # find in(v/s)ersion microhomologies
-     softclip_loc_left = list(softclips_merged[LEFT].keys())
-     softclip_loc_left.sort()
-@@ -444,6 +446,68 @@ def valid_insertion_inversion_microhomology(softclip_left, softclip_right):
-     return diff > 0 and leftover_left > 0 and leftover_right > 0
- 
- 
-+def _trace_softclips(opts, softclips_merged):
-+    """Log merged soft-clip clusters when ARCSV_TRACE_INS is set. No-op otherwise."""
-+    import os
-+
-+    directory = os.environ.get("ARCSV_TRACE_INS") or ""
-+    if not directory:
-+        return
-+    raw = os.environ.get("ARCSV_TRACE_WINDOWS") or ""
-+    chrom = opts.get("chromosome", "")
-+    windows = []
-+    for piece in raw.split(","):
-+        item = piece.strip()
-+        if ":" not in item:
-+            continue
-+        name, span = item.split(":", 1)
-+        left, right = span.split("-", 1)
-+        a, b = int(left), int(right)
-+        if b < a:
-+            a, b = b, a
-+        if name == chrom:
-+            windows.append((a, b))
-+    if not windows:
-+        return
-+    os.makedirs(directory, exist_ok=True)
-+    path = os.path.join(directory, "bp.tsv")
-+    new_file = not os.path.exists(path) or os.path.getsize(path) == 0
-+    with open(path, "a" if not new_file else "w") as handle:
-+        if new_file:
-+            handle.write(
-+                "kind\tchrom\tstart\tend\tn_clip_left\tn_clip_right\tn_split\t"
-+                "n_softclip\tdrp_types\tclip_pos\tcandidate\tafter\tblock_end\t"
-+                "side\tn_reads\n"
-+            )
-+        for orientation, side in ((LEFT, "L"), (RIGHT, "R")):
-+            for pos, cluster in softclips_merged[orientation].items():
-+                if not any(left <= pos <= right for left, right in windows):
-+                    continue
-+                count = getattr(cluster, "num_reads", 0)
-+                handle.write(
-+                    "\t".join(
-+                        [
-+                            "clip",
-+                            chrom,
-+                            str(pos),
-+                            str(pos),
-+                            "NA",
-+                            "NA",
-+                            "NA",
-+                            "NA",
-+                            "NA",
-+                            "NA",
-+                            "NA",
-+                            "NA",
-+                            "NA",
-+                            side,
-+                            str(count),
-+                        ]
-+                    )
-+                    + "\n"
-+                )
-+
-+
- def test_get_closeby_pairs():
-     assert get_closeby_pairs([0], [100], 5) == []
-     assert get_closeby_pairs([0, 3, 4], [6, 7], 5) == [(3, 6), (3, 7), (4, 6), (4, 7)]

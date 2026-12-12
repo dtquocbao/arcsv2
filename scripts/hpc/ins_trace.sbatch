@@ -7,12 +7,14 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=30G
 #SBATCH --time=04:00:00
-#SBATCH --array=0-4
+#SBATCH --array=2-3
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
 #
 # Insertion-candidate trace for HG00733. One chromosome per array task:
 #   0 chr2, 1 chr6, 2 chr13, 3 chr20, 4 chr22.
+# This follow-up runs chr13 and chr20 only (array 2-3), with per-read dumps.
+# Override with --array=0-4 to repeat the five-chromosome trace.
 # Submit with /usr/bin/sbatch, not /sw/local/bin/sbatch.
 # No network. Whole chromosomes, trace windows only.
 #
@@ -62,7 +64,7 @@ fi
 orig_dir="${OUT}/orig/${chrom}"
 a2_dir="${OUT}/arcsv2/${chrom}"
 mkdir -p "${orig_dir}" "${a2_dir}" "${OUT}/work" "${OUT}/compare/${chrom}"
-rm -f "${a2_dir}/bp.tsv" "${a2_dir}/ins_test.tsv" "${a2_dir}/locus.tsv"
+rm -f "${a2_dir}/bp.tsv" "${a2_dir}/ins_test.tsv" "${a2_dir}/locus.tsv" "${a2_dir}/reads.tsv"
 
 bam="${ORIG_ROOT}/work/${chrom}.bam"
 if [[ ! -f "${bam}" ]]; then
@@ -104,6 +106,8 @@ print("native ok")'
 export ARCSV_ORIGINAL_SIF="${ORIG_SIF}"
 export ARCSV_REF="${REF}"
 export ARCSV_TRACE_WINDOWS="${WINDOWS}"
+export ARCSV_TRACE_READS=1
+export ARCSV2_TRACE_READS=1
 export ARCSV_ORIG_TAB="${ORIG_ROOT}/arcsv_${chrom}/arcsv_out.tab"
 export ARCSV_TRACE_WORK="${OUT}/work/orig_pkg_${chrom}"
 # Leave ARCSV_GAPS unset unless the user exported an override, so the
@@ -136,6 +140,7 @@ singularity exec -B /scratch \
   --env PYTHONPATH="${PYTHONPATH}" \
   --env ARCSV2_TRACE_INS="${a2_dir}" \
   --env ARCSV2_TRACE_WINDOWS="${WINDOWS}" \
+  --env ARCSV2_TRACE_READS=1 \
   "${CALLER_SIF}" \
   arcsv2 call \
     -i "${bam}" \
@@ -186,7 +191,17 @@ set -e
 if [[ "${cmp_rc}" -ne 0 ]]; then
   echo "compare_ins_trace.py exited ${cmp_rc}" >&2
 fi
-if [[ "${orig_baseline}" != match || "${a2_baseline}" != match || "${cmp_rc}" -ne 0 ]]; then
+set +e
+singularity exec -B /scratch "${CALLER_SIF}" \
+  python "${REPO}/scripts/diagnostics/compare_ins_reads.py" \
+    "${orig_dir}" "${a2_dir}" \
+    -o "${OUT}/compare/${chrom}"
+reads_rc=$?
+set -e
+if [[ "${reads_rc}" -ne 0 ]]; then
+  echo "compare_ins_reads.py exited ${reads_rc}" >&2
+fi
+if [[ "${orig_baseline}" != match || "${a2_baseline}" != match || "${cmp_rc}" -ne 0 || "${reads_rc}" -ne 0 ]]; then
   echo "trace ${chrom} finished with a baseline mismatch" >&2
   exit 1
 fi

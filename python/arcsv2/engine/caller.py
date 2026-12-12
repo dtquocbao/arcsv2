@@ -2280,10 +2280,16 @@ def place_novel_insertions(
     A winning insertion is appended and linked around the boundary.
 
     ``tracer`` is set only when ``ARCSV2_TRACE_INS`` is set. Unset, this
-    function does not open files or rescore candidates.
+    function does not open files or rescore candidates. ``ARCSV2_TRACE_READS``
+    writes ``reads.tsv`` for three breakpoints and does not change the score.
     """
     own_trace = False
     tracing = bool(os.environ.get("ARCSV2_TRACE_INS"))
+    read_dump = None
+    if os.environ.get("ARCSV2_TRACE_READS"):
+        from arcsv2.engine.ins_trace import open_read_dump
+
+        read_dump = open_read_dump(chrom)
     if not tracing:
         tracer = None
     elif tracer is None:
@@ -2301,10 +2307,13 @@ def place_novel_insertions(
             progress,
             trace_clips,
             tracer,
+            read_dump,
         )
     finally:
         if own_trace and tracer is not None:
             tracer.close()
+        if read_dump is not None:
+            read_dump.close()
 
 
 def _place_novel_insertions(
@@ -2316,6 +2325,7 @@ def _place_novel_insertions(
     progress: Progress | None,
     trace_clips,
     tracer,
+    read_dump=None,
 ) -> list[tuple[int, int]]:
     if not libs or not breakpoints:
         return []
@@ -2368,6 +2378,20 @@ def _place_novel_insertions(
                     n_ref,
                     boundary,
                 )
+            if read_dump is not None:
+                read_dump.consider(
+                    graph,
+                    bp,
+                    after,
+                    pos,
+                    n_ref,
+                    width,
+                    libs,
+                    pi,
+                    sorted_edges,
+                    by_block,
+                    boundary,
+                )
             _log_slow_insertion(progress, pos, n_reads, sizes, time.perf_counter() - started)
             if after is None or chosen <= 0:
                 continue
@@ -2402,6 +2426,20 @@ def _place_novel_insertions(
                     sorted_edges,
                     by_block,
                     n_ref,
+                    boundary,
+                )
+            if read_dump is not None:
+                read_dump.consider(
+                    graph,
+                    bp,
+                    after,
+                    pos,
+                    n_ref,
+                    width,
+                    libs,
+                    pi,
+                    sorted_edges,
+                    by_block,
                     boundary,
                 )
             _log_slow_insertion(progress, pos, n_reads, sizes, elapsed)

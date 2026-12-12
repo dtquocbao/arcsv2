@@ -76,6 +76,8 @@ def test_trace_off_matches_trace_on(monkeypatch, tmp_path):
     cfg = CallConfig(engine="python", threads=1, min_affected_length=20)
     monkeypatch.delenv("ARCSV2_TRACE_INS", raising=False)
     monkeypatch.delenv("ARCSV2_TRACE_WINDOWS", raising=False)
+    monkeypatch.delenv("ARCSV2_TRACE_READS", raising=False)
+    monkeypatch.delenv("ARCSV2_TRACE_READ_SITES", raising=False)
     take_clusters()
 
     graph_off, _cfg = perf._insertion_graph(pairs, breakpoints, lib)
@@ -139,13 +141,27 @@ def _tsv(path: Path, header: str, rows: list[str]) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def _pair(directory: Path, *, width="440", n_reads="8", chosen="316", chosen_logged=None, clip_right="2", tested=True):
+def _pair(
+    directory: Path,
+    *,
+    width="440",
+    n_reads="8",
+    chosen="316",
+    chosen_logged=None,
+    chosen_q99="316",
+    chosen_both="316",
+    chosen_both_q99="316",
+    clip_right="2",
+    tested=True,
+    extra_clips: list[str] | None = None,
+):
     logged = chosen if chosen_logged is None else chosen_logged
     _tsv(
         directory / "bp.tsv",
         "kind\tchrom\tstart\tend\tn_clip_left\tn_clip_right\tn_split\tn_softclip\t"
         "drp_types\tclip_pos\tcandidate\tafter\tblock_end\tside\tn_reads",
-        [
+        (extra_clips or [])
+        + [
             "clip\tchr20\t63235396\t63235396\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tL\t2",
             f"clip\tchr20\t63235396\t63235396\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tR\t{clip_right}",
             "bp\tchr20\t63235396\t63235397\t2\t"
@@ -170,8 +186,8 @@ def _pair(directory: Path, *, width="440", n_reads="8", chosen="316", chosen_log
                 "chr20\t63235396\t63235397\t10\t63235000\t63235396\t8\t12\t"
                 f"63230000\t63240000\t{width}\t300\t400\t{n_reads}\t4\t4\t{n_reads}\t"
                 f"-1.000000\t-0.500000\t-0.250000\t{chosen}\t{logged}\t"
-                "450\t495\t-1.000000\t-0.200000\t316\t-1.000000\t-0.200000\t316\t"
-                "-1.000000\t-0.200000\t316"
+                f"450\t495\t-1.000000\t-0.200000\t{chosen_q99}\t-1.000000\t-0.200000\t{chosen_both}\t"
+                f"-1.000000\t-0.200000\t{chosen_both_q99}"
             ],
         )
     _tsv(
@@ -196,6 +212,8 @@ def test_compare_reports_the_first_diverging_stage(tmp_path):
     assert rows[0]["same_decision"] == "1"
     assert rows[0]["chosen_logged_differs"] == "0"
     assert rows[0]["site"] == "shared"
+    assert rows[0]["gain_orig"] == "0.750000"
+    assert rows[0]["gain_arcsv2"] == "0.750000"
     out = tmp_path / "same" / "out.tsv"
     compare.write_table(out, rows)
     compare.write_readme(out.parent / "README.md", rows, chroms)
@@ -209,9 +227,44 @@ def test_compare_reports_the_first_diverging_stage(tmp_path):
     _pair(width_o, width="440")
     _pair(width_a, width="800")
     width_rows, _chroms = compare.build(width_o, width_a)
-    assert width_rows[0]["first_difference"] == "window/width"
-    assert width_rows[0]["hypothesis"] == "H2"
+    # Width differs, the q99 shadow does not flip, and both tools place 316.
+    assert width_rows[0]["first_difference"] == "same"
+    assert width_rows[0]["hypothesis"] == "same"
     assert width_rows[0]["same_decision"] == "1"
+
+    q99_o = tmp_path / "q99" / "orig"
+    q99_a = tmp_path / "q99" / "a2"
+    _pair(q99_o, width="440")
+    _pair(q99_a, width="800", chosen_q99="0")
+    q99_rows, _chroms = compare.build(q99_o, q99_a)
+    assert q99_rows[0]["first_difference"] == "window/width"
+    assert q99_rows[0]["hypothesis"] == "H2"
+
+    decision_o = tmp_path / "decision" / "orig"
+    decision_a = tmp_path / "decision" / "a2"
+    _pair(decision_o, width="440", chosen="316")
+    _pair(
+        decision_a,
+        width="800",
+        chosen="0",
+        chosen_q99="0",
+        chosen_both="0",
+        chosen_both_q99="0",
+    )
+    decision_rows, _chroms = compare.build(decision_o, decision_a)
+    assert decision_rows[0]["first_difference"] == "likelihoods"
+    assert decision_rows[0]["hypothesis"] == "H6"
+    assert decision_rows[0]["same_decision"] == "0"
+
+    one_o = tmp_path / "oneclip" / "orig"
+    one_a = tmp_path / "oneclip" / "a2"
+    _pair(one_o)
+    _pair(
+        one_a,
+        extra_clips=["clip\tchr20\t63235400\t63235400\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tR\t1"],
+    )
+    one_rows, _chroms = compare.build(one_o, one_a)
+    assert one_rows[0]["first_difference"] == "same"
 
     clip_o = tmp_path / "clip" / "orig"
     clip_a = tmp_path / "clip" / "a2"
@@ -245,11 +298,173 @@ def test_compare_reports_the_first_diverging_stage(tmp_path):
     assert "original: arcsv_out.tab matches the genome run." in text
 
 
+def test_read_dump_sums_to_the_316_gain(monkeypatch, tmp_path):
+    import csv
+    from io import StringIO
+
+    perf, lib, breakpoints, pairs, pi = _fixture()
+    cfg = CallConfig(engine="python", threads=1, min_affected_length=20)
+    monkeypatch.delenv("ARCSV2_TRACE_INS", raising=False)
+    monkeypatch.delenv("ARCSV2_TRACE_READS", raising=False)
+    monkeypatch.delenv("ARCSV2_TRACE_READ_SITES", raising=False)
+    graph_off, _cfg = perf._insertion_graph(pairs, breakpoints, lib)
+    added_off = place_novel_insertions(graph_off, breakpoints, [lib], pi, cfg, chrom="chrT")
+
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("ARCSV2_TRACE_INS", str(trace))
+    monkeypatch.setenv("ARCSV2_TRACE_WINDOWS", "chrT:1-100000")
+    monkeypatch.setenv("ARCSV2_TRACE_READS", "1")
+    monkeypatch.setenv("ARCSV2_TRACE_READ_SITES", "chrT:20000,chrT:80000")
+    graph_on, _cfg = perf._insertion_graph(pairs, breakpoints, lib)
+    added_on = place_novel_insertions(graph_on, breakpoints, [lib], pi, cfg, chrom="chrT")
+    assert added_on == added_off
+    assert perf._block_signature(graph_on) == perf._block_signature(graph_off)
+
+    reads = list(csv.DictReader(StringIO((trace / "reads.tsv").read_text(encoding="utf-8")), delimiter="\t"))
+    ins = list(csv.DictReader(StringIO((trace / "ins_test.tsv").read_text(encoding="utf-8")), delimiter="\t"))
+    assert reads
+    assert any(row["path"] == "ins316" and row["kind"] == "summary" for row in reads)
+    classes = ("concordant", "discordant", "hanging-unmapped", "hanging-distant", "split")
+    by_site: dict[str, dict[str, dict]] = {}
+    for row in reads:
+        if row["kind"] != "summary":
+            continue
+        by_site.setdefault(row["site"], {})[row["path"]] = row
+    assert by_site
+    for site, paths in by_site.items():
+        ref, test = paths["ref"], paths["ins316"]
+        total = 0.0
+        for name in classes:
+            column = "sum_" + name.replace("-", "_")
+            total += float(test[column]) - float(ref[column])
+        total += float(test["normalizer"]) - float(ref["normalizer"])
+        path_delta = float(test["path_ll"]) - float(ref["path_ll"])
+        assert abs(total - path_delta) < 1e-4
+        pos = int(site.split(":")[1])
+        match = None
+        for row in ins:
+            if abs(int(row["bp_start"]) - pos) <= 20:
+                match = row
+                break
+        assert match is not None
+        gain = float(match["hom_316"]) - float(match["ref_ll"])
+        assert abs(path_delta - gain) < 1e-3
+
+    monkeypatch.delenv("ARCSV2_TRACE_INS", raising=False)
+    monkeypatch.setenv("ARCSV2_TRACE_READS", str(tmp_path / "reads-only"))
+    rows_on, logs_on = call_evidence(
+        list(pairs),
+        chrom="chrT",
+        chrom_len=100_000,
+        cfg=cfg,
+        libs=[lib],
+        breakpoints=breakpoints,
+    )
+    monkeypatch.delenv("ARCSV2_TRACE_READS", raising=False)
+    monkeypatch.delenv("ARCSV2_TRACE_READ_SITES", raising=False)
+    rows_off, logs_off = call_evidence(
+        list(pairs),
+        chrom="chrT",
+        chrom_len=100_000,
+        cfg=cfg,
+        libs=[lib],
+        breakpoints=breakpoints,
+    )
+    assert _rows(rows_on) == _rows(rows_off)
+    assert logs_on == logs_off
+    assert (tmp_path / "reads-only" / "reads.tsv").is_file()
+
+
+def test_compare_ins_reads_class_deltas_match_hom316(tmp_path):
+    compare = _compare_reads()
+    header = (
+        "kind\tsite\ttool\tpath\tbp\tread_key\tread_class\tblock\tblock_start\tblock_end\t"
+        "strand\torientation\tanchored\twhich0\toffset\tmate_len\toverlap_mass\t"
+        "probability\tlog_probability\t"
+        "sum_concordant\tsum_discordant\tsum_hanging_unmapped\tsum_hanging_distant\t"
+        "sum_split\tnormalizer\tpath_ll"
+    )
+
+    def summary(tool, path, hanging, other, normalizer, path_ll):
+        return (
+            f"summary\tchr20:63441144\t{tool}\t{path}\t63441144\tSUMMARY\tall\t"
+            f"NA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\t"
+            f"{other:.6f}\t0.000000\t{hanging:.6f}\t0.000000\t0.000000\t"
+            f"{normalizer:.6f}\t{path_ll:.6f}"
+        )
+
+    def hang(tool, path, key, orientation, anchored, mass, log_p):
+        return (
+            f"read\tchr20:63441144\t{tool}\t{path}\t63441144\t{key}\thanging-unmapped\t"
+            f"3\t63440000\t63441144\t{orientation}\t{orientation}\t{anchored}\t1\t"
+            f"40\t150\t{mass:.6f}\t0.100000\t{log_p:.6f}\t\t\t\t\t\t\t"
+        )
+
+    orig = tmp_path / "orig"
+    a2 = tmp_path / "a2"
+    _tsv(
+        orig / "reads.tsv",
+        header,
+        [
+            hang("original", "ref", "e1-2:0", "1", "2", 0.0, -1.0),
+            hang("original", "ins316", "e1-2:0", "1", "2", 0.8, 9.0),
+            summary("original", "ref", -1.0, -2.0, -0.5, -3.5),
+            summary("original", "ins316", 9.0, -2.0, -0.4, 6.6),
+        ],
+    )
+    _tsv(
+        a2 / "reads.tsv",
+        header,
+        [
+            hang("arcsv2", "ref", "e4-5:0", "NA", "5", 0.0, -1.0),
+            hang("arcsv2", "ins316", "e4-5:0", "NA", "5", 0.0, -1.2),
+            summary("arcsv2", "ref", -1.0, -2.0, -0.5, -3.5),
+            summary("arcsv2", "ins316", -1.2, -2.0, -0.5, -3.7),
+        ],
+    )
+    ins_header = (
+        "chrom\tbp_start\tblock_end\tref_ll\thom_316\tchosen"
+    )
+    # original path delta = 6.6 - (-3.5) = 10.1; hanging delta = 10; other 0; normalizer 0.1
+    _tsv(orig / "ins_test.tsv", ins_header, ["chr20\t63441144\t63441144\t-3.500000\t6.600000\t316"])
+    _tsv(a2 / "ins_test.tsv", ins_header, ["chr20\t63441144\t63441144\t-3.500000\t-3.700000\t0"])
+    rows = compare.class_table(
+        compare.load_table(orig, "reads.tsv"),
+        compare.load_table(a2, "reads.tsv"),
+        compare.load_table(orig, "ins_test.tsv"),
+        compare.load_table(a2, "ins_test.tsv"),
+    )
+    by_tool = {row["tool"]: row for row in rows}
+    assert by_tool["original"]["matches_hom316"] == "1"
+    assert by_tool["arcsv2"]["matches_hom316"] == "1"
+    assert float(by_tool["original"]["delta_hanging_unmapped"]) == 10.0
+    assert compare._carrying_class(by_tool["original"]) == "hanging-unmapped"
+    top = compare.hanging_differences(
+        compare.load_table(orig, "reads.tsv"),
+        compare.load_table(a2, "reads.tsv"),
+    )
+    assert len(top) == 1
+    assert top[0]["orig_orientation"] == "1"
+    assert top[0]["arcsv2_orientation"] == "NA"
+    assert top[0]["orig_anchored"] == "2"
+    assert top[0]["arcsv2_anchored"] == "5"
+    assert abs(float(top[0]["delta_diff"]) - 10.2) < 1e-6
+
+
+def _compare_reads():
+    path = ROOT / "scripts" / "diagnostics" / "compare_ins_reads.py"
+    spec = importlib.util.spec_from_file_location("compare_ins_reads", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_original_trace_patch_is_a_runtime_copy():
     patch = (ROOT / "scripts" / "diagnostics" / "orig_ins_trace" / "trace.patch").read_text(encoding="utf-8")
     assert "diff --git a/arcsv/sv_inference.py" in patch
     assert "diff --git a/arcsv/breakpoint_merge.py" in patch
     assert "ARCSV_TRACE_INS" in patch
+    assert "ARCSV_TRACE_READS" in patch
     assert "call_sv.py" not in patch
     script = (ROOT / "scripts" / "diagnostics" / "orig_ins_trace" / "run_orig_trace.sh").read_text(encoding="utf-8")
     assert "trace.patch" in script
@@ -258,7 +473,10 @@ def test_original_trace_patch_is_a_runtime_copy():
     assert "hg38_gap.bed" in script
     assert "GAPS_IS_OVERRIDE" in script
     sbatch = (ROOT / "scripts" / "hpc" / "ins_trace.sbatch").read_text(encoding="utf-8")
-    assert "--array=0-4" in sbatch
+    assert "--array=2-3" in sbatch
+    assert "ARCSV2_TRACE_READS" in sbatch
+    assert "ARCSV_TRACE_READS" in sbatch
+    assert "compare_ins_reads.py" in sbatch
     assert "arcsv2-caller_1.8.1.sif" in sbatch
     assert "rust_available" in sbatch
     assert "/opt/arcsv2/ref_beds/GRCh38/gaps.bed" in sbatch
@@ -267,5 +485,6 @@ def test_original_trace_patch_is_a_runtime_copy():
     assert "--engine rust" in sbatch
     assert sbatch.index("run_orig_trace.sh") < sbatch.index("arcsv2 call")
     assert sbatch.index("arcsv2 call") < sbatch.index("compare_ins_trace.py")
+    assert sbatch.index("compare_ins_trace.py") < sbatch.index("compare_ins_reads.py")
     assert "\r" not in sbatch
     assert "\r" not in script

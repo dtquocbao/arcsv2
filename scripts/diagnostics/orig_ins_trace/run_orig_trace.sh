@@ -12,6 +12,7 @@
 #                        checked with -f on the host.
 #   ARCSV_ORIG_TAB       baseline arcsv_out.tab
 #   ARCSV_TRACE_WINDOWS  default: the six HG00733 windows
+#   ARCSV_TRACE_READS    set (any non-empty value) to also write reads.tsv
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -55,7 +56,7 @@ fi
 echo "gaps ${GAPS}"
 
 mkdir -p "${outdir}"
-rm -f "${outdir}/bp.tsv" "${outdir}/ins_test.tsv" "${outdir}/locus.tsv"
+rm -f "${outdir}/bp.tsv" "${outdir}/ins_test.tsv" "${outdir}/locus.tsv" "${outdir}/reads.tsv"
 rm -rf "${work}"
 mkdir -p "${work}"
 
@@ -90,6 +91,7 @@ singularity exec \
   --env PYTHONPATH=/trace_work \
   --env ARCSV_TRACE_INS="${outdir}" \
   --env ARCSV_TRACE_WINDOWS="${WINDOWS}" \
+  --env ARCSV_TRACE_READS="${ARCSV_TRACE_READS:-}" \
   -B "${work}:/trace_work:ro" \
   -B /scratch \
   "${SIF}" \

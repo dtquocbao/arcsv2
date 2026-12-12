@@ -2,10 +2,15 @@
 
 Nothing here is called from the caller when that variable is unset, and nothing
 it writes is applied to the graph. Shadow scores are logged and discarded.
+
+``ARCSV2_TRACE_READS`` adds ``reads.tsv`` for three breakpoints. That file is a
+second score of the reference path and the homozygous 316 bp path. It is not
+applied, and the likelihood function is not changed.
 """
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
@@ -18,6 +23,30 @@ BP_HEADER = (
 LOCUS_HEADER = (
     "chrom\tstart\tend\tstart_bp\tend_bp\tdiscarded\treason\t"
     "n_paths\tchosen_path\tscore_vs_ref\twritten"
+)
+
+# Breakpoints from the first HG00733 trace. chr13 is the call at 60888205;
+# the traced breakpoint sits 4 bp away. The shared control is 63235393.
+READ_SITES = (
+    ("chr20", 63_441_144),
+    ("chr13", 60_888_201),
+    ("chr20", 63_235_393),
+)
+READ_RADIUS = 20
+READ_SIZE = 316
+READ_CLASSES = (
+    "concordant",
+    "discordant",
+    "hanging-unmapped",
+    "hanging-distant",
+    "split",
+)
+READS_HEADER = (
+    "kind\tsite\ttool\tpath\tbp\tread_key\tread_class\tblock\tblock_start\tblock_end\t"
+    "strand\torientation\tanchored\twhich0\toffset\tmate_len\toverlap_mass\t"
+    "probability\tlog_probability\t"
+    "sum_concordant\tsum_discordant\tsum_hanging_unmapped\tsum_hanging_distant\t"
+    "sum_split\tnormalizer\tpath_ll"
 )
 
 
@@ -608,3 +637,249 @@ def _shadow_fields(shadows: dict) -> list[str]:
         _fmt(both_q99.get("best_ll")),
         _na(both_q99.get("chosen")),
     ]
+
+
+def read_sites() -> list[tuple[str, int]]:
+    """Sites for ``reads.tsv``. ``ARCSV2_TRACE_READ_SITES`` overrides the three HG00733 breakpoints."""
+    raw = os.environ.get("ARCSV2_TRACE_READ_SITES") or ""
+    if not raw.strip():
+        return list(READ_SITES)
+    found: list[tuple[str, int]] = []
+    for piece in raw.split(","):
+        item = piece.strip()
+        if ":" not in item:
+            continue
+        chrom, pos = item.split(":", 1)
+        found.append((chrom, int(pos)))
+    return found or list(READ_SITES)
+
+
+def open_read_dump(chrom: str) -> "ReadDump | None":
+    """Open ``reads.tsv`` when ``ARCSV2_TRACE_READS`` is set. Otherwise return None."""
+    raw = os.environ.get("ARCSV2_TRACE_READS") or ""
+    if not raw:
+        return None
+    if raw in ("1", "true", "True", "yes"):
+        directory = os.environ.get("ARCSV2_TRACE_INS") or ""
+        if not directory:
+            return None
+    else:
+        directory = raw
+    return ReadDump(directory, chrom, read_sites())
+
+
+def _read_class(read) -> str:
+    if read.hanging:
+        return "hanging-distant" if read.distant else "hanging-unmapped"
+    if getattr(read, "kind", "pe") == "split":
+        return "split"
+    if read.discordant:
+        return "discordant"
+    return "concordant"
+
+
+class ReadDump:
+    """Per-read log-likelihood at the reference and at a homozygous 316 bp insertion.
+
+    Scores copies of the window. Does not append a block or change ``score_path``.
+    """
+
+    def __init__(self, directory: str, chrom: str, sites: list[tuple[str, int]]) -> None:
+        self.chrom = chrom
+        self.sites = sites
+        self.root = Path(directory)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._handle = (self.root / "reads.tsv").open("w", encoding="utf-8", newline="\n")
+        self._handle.write(READS_HEADER + "\n")
+
+    def close(self) -> None:
+        if self._handle is not None:
+            self._handle.close()
+            self._handle = None
+
+    def _match(self, positions: list[int]) -> str | None:
+        best = None
+        best_d = None
+        for name, site in self.sites:
+            if name != self.chrom:
+                continue
+            for pos in positions:
+                dist = abs(int(pos) - int(site))
+                if dist <= READ_RADIUS and (best_d is None or dist < best_d):
+                    best = f"{name}:{site}"
+                    best_d = dist
+        return best
+
+    def consider(
+        self,
+        graph,
+        bp,
+        after,
+        pos,
+        n_ref,
+        width,
+        libs,
+        pi,
+        sorted_edges,
+        by_block,
+        boundary,
+    ) -> None:
+        del n_ref, boundary
+        try:
+            self._consider(graph, bp, after, pos, width, libs, pi, sorted_edges, by_block)
+        except Exception as exc:
+            import sys
+
+            sys.stderr.write(f"ARCSV2_TRACE_READS skipped a site: {exc}\n")
+
+    def _consider(
+        self,
+        graph,
+        bp,
+        after,
+        pos,
+        width,
+        libs,
+        pi,
+        sorted_edges,
+        by_block,
+    ) -> None:
+        if after is None or not libs:
+            return
+        positions = [int(pos), int(bp.start), int(bp.end)]
+        if bp.clip_pos is not None:
+            positions.append(int(bp.clip_pos))
+        site = self._match(positions)
+        if site is None:
+            return
+        from arcsv2.engine.caller import (
+            _blocks_near,
+            _insertion_test_window,
+            _reads_touching_sorted,
+        )
+        from arcsv2.engine.graph import Graph
+        from arcsv2.engine.likelihood import _hap_blocks, _ReadRow, score_path
+
+        first, last = _blocks_near(graph.blocks, after, width)
+        if last <= first:
+            return
+        reads = _reads_touching_sorted(graph, first, last - 1, sorted_edges, by_block=by_block)
+        if not reads:
+            return
+
+        ref_blocks, test_blocks, _new, ref_path, test_path, local_reads = _insertion_test_window(
+            graph, first, last, after, reads
+        )
+        rows = [_ReadRow.from_view(edge, edge.reads[ridx]) for edge, ridx in local_reads]
+        ref_graph = Graph(ref_blocks)
+        ref_scored = score_path(ref_path, ref_graph, libs, local_reads, rows=rows)
+        ins_block = test_blocks[-1]
+        ins_block.insertion_len = READ_SIZE
+        test_graph = Graph(test_blocks)
+        test_scored = score_path(test_path, test_graph, libs, local_reads, rows=rows)
+        bp_pos = int(graph.blocks[after].end)
+        self._write_path(
+            site, "ref", bp_pos, local_reads, ref_scored, ref_path, _hap_blocks(ref_blocks), libs, pi
+        )
+        self._write_path(
+            site,
+            "ins316",
+            bp_pos,
+            local_reads,
+            test_scored,
+            test_path,
+            _hap_blocks(test_blocks),
+            libs,
+            pi,
+        )
+        # The copy's length must not leak into a later score of this list.
+        ins_block.insertion_len = 0
+
+    def _write_path(self, site, path_name, bp_pos, local_reads, scored, path, hap, libs, pi) -> None:
+        from arcsv2.engine.likelihood import hanging_trace_fields
+
+        sums = {name: 0.0 for name in READ_CLASSES}
+        log_ps: list[float] = []
+        pending: list[list[str]] = []
+        graph_blocks = hap
+        for (edge, ridx), prob in zip(local_reads, scored.read_p):
+            read = edge.reads[ridx]
+            lib = libs[min(int(read.lib_id), len(libs) - 1)]
+            log_p = math.log(pi + (1.0 - pi) * prob)
+            log_ps.append(log_p)
+            klass = _read_class(read)
+            sums[klass] = sums.get(klass, 0.0) + log_p
+            block_i = edge.u // 2
+            if block_i < len(graph_blocks):
+                block_start = str(int(graph_blocks[block_i].start))
+                block_end = str(int(graph_blocks[block_i].end))
+            else:
+                block_start = "NA"
+                block_end = "NA"
+            if read.hanging:
+                fields = hanging_trace_fields(edge.u, edge.v, read, path, hap, lib)
+                strand = "NA"
+                orientation = "NA"
+                anchored = _na(fields["anchored"])
+                which0 = _na(fields["which0"])
+                mass = _fmt(fields["mass"])
+            else:
+                strand = "NA"
+                orientation = "NA"
+                anchored = "NA"
+                which0 = "NA"
+                mass = "NA"
+            pending.append(
+                [
+                    "read",
+                    site,
+                    "arcsv2",
+                    path_name,
+                    str(bp_pos),
+                    f"e{edge.u}-{edge.v}:{ridx}",
+                    klass,
+                    str(block_i),
+                    block_start,
+                    block_end,
+                    strand,
+                    orientation,
+                    anchored,
+                    which0,
+                    str(int(read.offset)),
+                    str(int(read.mate_len)),
+                    mass,
+                    _fmt(prob),
+                    _fmt(log_p),
+                ]
+            )
+        normalizer = -len(scored.read_p) * scored.log_g
+        path_ll = sum(log_ps) + normalizer
+        blanks = [""] * len(READ_CLASSES) + ["", ""]
+        for fields in pending:
+            self._handle.write("\t".join(fields + blanks) + "\n")
+        summary = [
+            "summary",
+            site,
+            "arcsv2",
+            path_name,
+            str(bp_pos),
+            "SUMMARY",
+            "all",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+            "NA",
+        ]
+        summary.extend(_fmt(sums[name]) for name in READ_CLASSES)
+        summary.append(_fmt(normalizer))
+        summary.append(_fmt(path_ll))
+        self._handle.write("\t".join(summary) + "\n")
+        self._handle.flush()
