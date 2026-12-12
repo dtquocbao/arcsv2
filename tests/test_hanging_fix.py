@@ -269,3 +269,22 @@ def test_rust_and_python_pairs_and_mapstats_agree(tmp_path: Path):
             b.distant,
             b.insert,
         )
+
+
+def test_caller_rc_scripts_build_locally_and_do_not_push():
+    root = Path(__file__).resolve().parents[1]
+    sh = (root / "scripts" / "test_caller_rc.sh").read_text(encoding="utf-8")
+    ps1 = (root / "scripts" / "test_caller_rc.ps1").read_text(encoding="utf-8")
+    for text in (sh, ps1):
+        assert "docker push" not in text
+        assert "--target build" in text
+        assert "cargo test" in text
+        assert "arcsv2-caller:1.9.0-rc1" in text
+        assert "arcsv2-caller_1.9.0-rc1.tar" in text
+        assert "docker save" in text
+        assert "tests/test_hanging_fix.py" in text
+        assert "tests/test_rust_bam_identity.py" in text
+        assert "tests/test_samio.py" in text
+        assert "test_rust_python_pairs_identity_small_bam" in text
+        assert "smoke_caller_image" in text
+    assert "\r" not in sh

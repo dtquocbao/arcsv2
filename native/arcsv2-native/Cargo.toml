@@ -10,9 +10,16 @@ name = "arcsv2_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.22", features = ["extension-module"] }
+pyo3 = "0.22"
 numpy = "0.22"
 rust-htslib = "0.49"
 sha2 = "0.10"
 indexmap = "2"
 rayon = "1.10"
+
+[features]
+# On for `maturin build`: the wheel must not link libpython.
+# scripts/test_caller_rc.sh runs `cargo test --no-default-features` so the
+# standalone test harness can link libpython.
+default = ["extension-module"]
+extension-module = ["pyo3/extension-module"]

@@ -18,7 +18,13 @@
 # Submit with /usr/bin/sbatch, not /sw/local/bin/sbatch.
 # No network. Whole chromosomes, trace windows only.
 #
+# EXPECT_A2_MISMATCH=1 records an ARC-SV2 arcsv_out.tab that differs from
+# the 1.8.1 genome run as expected. The task still fails if the call writes
+# no table, the original baseline is not a match, or a compare script fails.
+#
 #   cd $SCRATCH/arcsv2/repo && /usr/bin/sbatch scripts/hpc/ins_trace.sbatch
+#   EXPECT_A2_MISMATCH=1 ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0-rc1.sif \
+#     /usr/bin/sbatch --export=ALL scripts/hpc/ins_trace.sbatch
 
 set -euo pipefail
 
@@ -168,6 +174,10 @@ else
   if cmp -s "${a2_got}" "${a2_base}"; then
     a2_baseline=match
     echo "ARC-SV2 arcsv_out.tab matches the genome run"
+  elif [[ "${EXPECT_A2_MISMATCH:-}" == 1 ]]; then
+    a2_baseline=expected
+    echo "ARC-SV2 arcsv_out.tab differs from the genome run; EXPECT_A2_MISMATCH=1 records this as expected"
+    diff -u "${a2_base}" "${a2_got}" | head -n 60 >&2 || true
   else
     a2_baseline=mismatch
     echo "ARC-SV2 arcsv_out.tab differs from the genome run" >&2
@@ -201,7 +211,13 @@ set -e
 if [[ "${reads_rc}" -ne 0 ]]; then
   echo "compare_ins_reads.py exited ${reads_rc}" >&2
 fi
-if [[ "${orig_baseline}" != match || "${a2_baseline}" != match || "${cmp_rc}" -ne 0 || "${reads_rc}" -ne 0 ]]; then
+a2_ok=0
+if [[ "${a2_baseline}" == match ]]; then
+  a2_ok=1
+elif [[ "${EXPECT_A2_MISMATCH:-}" == 1 && "${a2_baseline}" == expected ]]; then
+  a2_ok=1
+fi
+if [[ "${orig_baseline}" != match || "${a2_ok}" -ne 1 || "${cmp_rc}" -ne 0 || "${reads_rc}" -ne 0 ]]; then
   echo "trace ${chrom} finished with a baseline mismatch" >&2
   exit 1
 fi

@@ -570,6 +570,11 @@ def write_readme(path: Path, rows, chroms: set[str], baselines: dict[str, str] |
                 continue
             if status == "match":
                 lines.append(f"- {label}: arcsv_out.tab matches the genome run.")
+            elif status == "expected":
+                lines.append(
+                    f"- {label}: arcsv_out.tab differs from the genome run; "
+                    "recorded as expected."
+                )
             else:
                 lines.append(f"- {label}: arcsv_out.tab did not match the genome run ({status}).")
         lines.append("")
@@ -639,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="TOOL=STATUS",
-        help="orig or arcsv2, then match, mismatch, missing, or error",
+        help="orig or arcsv2, then match, mismatch, missing, error, or expected",
     )
     args = parser.parse_args(argv)
     rows, chroms = build(args.orig_dir, args.arcsv2_dir)

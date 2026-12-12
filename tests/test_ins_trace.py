@@ -296,6 +296,9 @@ def test_compare_reports_the_first_diverging_stage(tmp_path):
     assert "chosen_logged differs" in text
     assert "ARC-SV2: arcsv_out.tab did not match the genome run (mismatch)." in text
     assert "original: arcsv_out.tab matches the genome run." in text
+    compare.write_readme(log_readme, log_rows, log_chroms, {"orig": "match", "arcsv2": "expected"})
+    expected_text = log_readme.read_text(encoding="utf-8")
+    assert "recorded as expected" in expected_text
 
 
 def test_read_dump_sums_to_the_316_gain(monkeypatch, tmp_path):
@@ -478,6 +481,8 @@ def test_original_trace_patch_is_a_runtime_copy():
     assert "ARCSV_TRACE_READS" in sbatch
     assert "compare_ins_reads.py" in sbatch
     assert "arcsv2-caller_1.8.1.sif" in sbatch
+    assert "EXPECT_A2_MISMATCH" in sbatch
+    assert "a2_baseline=expected" in sbatch
     assert "rust_available" in sbatch
     assert "/opt/arcsv2/ref_beds/GRCh38/gaps.bed" in sbatch
     assert "--threads 2" in sbatch
