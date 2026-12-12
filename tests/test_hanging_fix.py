@@ -287,4 +287,5 @@ def test_caller_rc_scripts_build_locally_and_do_not_push():
         assert "tests/test_samio.py" in text
         assert "test_rust_python_pairs_identity_small_bam" in text
         assert "smoke_caller_image" in text
+        assert "bash -s" not in text
     assert "\r" not in sh

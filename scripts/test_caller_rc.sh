@@ -19,7 +19,9 @@ docker build -f Dockerfile.caller --target build \
   -t "$BUILD_TAG" .
 
 echo "=== cargo test native/arcsv2-native ==="
-docker run --rm -i --entrypoint bash "$BUILD_TAG" bash -s <<'EOF'
+# --entrypoint bash is already the program. Another bash argument makes
+# that program try to execute /usr/bin/bash as a shell script.
+docker run --rm -i --entrypoint bash "$BUILD_TAG" -s <<'EOF'
 set -euo pipefail
 export PATH="/opt/conda/bin:${PATH}"
 export OPENSSL_NO_VENDOR=1
@@ -42,7 +44,7 @@ echo "=== pytest in ${TAG} ==="
 docker run --rm -i --user root --entrypoint bash \
   -v "${ROOT}:/src" \
   -w /src \
-  "$TAG" bash -s <<'EOF'
+  "$TAG" -s <<'EOF'
 set -euo pipefail
 export PATH="/opt/conda/bin:${PATH}"
 export PYTHONPATH=/src/python

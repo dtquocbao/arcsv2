@@ -17,8 +17,18 @@ function Invoke-DockerBash {
     )
     $unix = $Script -replace "`r`n", "`n" -replace "`r", "`n"
     if (-not $unix.EndsWith("`n")) { $unix += "`n" }
-    $unix | & docker run --rm -i @DockerArgs --entrypoint bash $Image bash -s
-    if ($LASTEXITCODE -ne 0) { throw "docker run failed: $Image" }
+    # --entrypoint bash is already the program. Another bash argument makes
+    # that program try to execute /usr/bin/bash as a shell script. PowerShell
+    # also pipes stdin to native programs as UTF-16, so the script is a file.
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ("arcsv-rc-" + [guid]::NewGuid().ToString("n") + ".sh")
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($path, $unix, $utf8)
+    try {
+        & docker run --rm @DockerArgs -v "${path}:/tmp/arcsv-rc.sh:ro" --entrypoint bash $Image /tmp/arcsv-rc.sh
+        if ($LASTEXITCODE -ne 0) { throw "docker run failed: $Image" }
+    } finally {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "=== build stage ==="
