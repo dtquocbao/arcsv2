@@ -8,10 +8,10 @@ export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-TAG="${CALLER_RC_TAG:-arcsv2-caller:1.9.0-rc2}"
+TAG="${CALLER_RC_TAG:-arcsv2-caller:1.9.0-rc3}"
 BUILD_TAG="${TAG}-build"
-VERSION="${CALLER_RC_VERSION:-1.9.0-rc2}"
-TAR="${CALLER_RC_TAR:-$ROOT/arcsv2-caller_1.9.0-rc2.tar}"
+VERSION="${CALLER_RC_VERSION:-1.9.0-rc3}"
+TAR="${CALLER_RC_TAR:-$ROOT/arcsv2-caller_1.9.0-rc3.tar}"
 
 echo "=== build stage ==="
 docker build -f Dockerfile.caller --target build \

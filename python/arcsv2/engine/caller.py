@@ -483,23 +483,40 @@ def _pair_supported(
     return True
 
 
-def _add_hanging(graph: Graph, pair: PairRecord, blocks: list[Block], lib: LibraryModel, cfg: CallConfig) -> None:
-    """Store a mate-unmapped read on its block edge. Support stays 0.
+def _add_hanging(
+    graph: Graph,
+    pair: PairRecord,
+    blocks: list[Block],
+    lib: LibraryModel,
+    cfg: CallConfig,
+    hits: list[SplitHit],
+    used_splits: set[int],
+    support_edges: set[tuple[int, int]],
+) -> bool:
+    """Store a hanging read on the block of ``r[0]`` and support its internal joins.
 
-    orig:add_hanging_pair. The edge is not a path adjacency.
+    orig:add_hanging_pair. The read stays on ``(v, v+1)`` of the anchored
+    vertex with support 0 for that read. When the blocked alignment spans
+    more than one block, ``adj1`` is ``block_seq_to_path`` and each internal
+    join gets ``add_support``. Splits on the anchored read use the same
+    resolution as a paired end.
     """
     if pair.mapq1 < cfg.min_mapq:
-        return
-    block_idx = find_block(blocks, pair.start1)
-    if block_idx is None:
-        return
-    anchor = in_node(block_idx)
+        return False
+    resolved = _resolve_end(
+        pair.start1, pair.end1, pair.reverse1, hits, blocks, cfg, used_splits
+    )
+    if resolved is None:
+        return False
+    verts, offset, adj, _from_split = resolved
+    anchor_v = verts[0]
+    anchor = anchor_v if anchor_v % 2 == 0 else anchor_v - 1
     graph.add_edge(
         anchor,
         anchor + 1,
         support=0,
         read=EdgeRead(
-            offset=_read_offset(pair.start1, pair.end1, pair.reverse1, blocks[block_idx]),
+            offset=offset,
             lib_id=0 if cfg.pool_libraries else pair.lib_id,
             pmapped=lib.pmapped,
             hanging=True,
@@ -508,8 +525,13 @@ def _add_hanging(graph: Graph, pair: PairRecord, blocks: list[Block], lib: Libra
             distant=pair.distant,
             mate_len=pair.mate_len,
             orientation=0 if pair.reverse1 else 1,
+            adj1=adj,
         ),
     )
+    for u, v in _within_read_path_edges(verts):
+        graph.add_edge(u, v, support=1)
+        support_edges.add((min(u, v), max(u, v)))
+    return adj is not None
 
 
 def _split_agrees(is_first: bool, reverse: bool, start: int, end: int, block: Block, leeway: int) -> bool:
@@ -826,6 +848,8 @@ def build_graph(
             continue
         splits_by_q.setdefault(hit.qname_hash, []).append(hit)
     used_splits: set[int] = set()
+    support_edges: set[tuple[int, int]] = set()
+    n_hanging_adj = 0
     n_pairs = len(pairs)
     if progress is not None:
         progress.stage("build_graph", f"{n_pairs:,} pairs × {len(blocks):,} blocks")
@@ -834,7 +858,9 @@ def build_graph(
         if progress is not None and i > 0 and i % report_every == 0:
             progress.stage("build_graph", f"{i:,}/{n_pairs:,} pairs")
         if pair.hanging:
-            _add_hanging(graph, pair, blocks, lib, cfg)
+            hits = splits_by_q.get(pair.qname_hash, [])
+            if _add_hanging(graph, pair, blocks, lib, cfg, hits, used_splits, support_edges):
+                n_hanging_adj += 1
             continue
         if pair.mapq1 < cfg.min_mapq or pair.mapq2 < cfg.min_mapq:
             continue
@@ -961,6 +987,8 @@ def build_graph(
             in_likelihood=id(hit) not in used_splits,
         )
     graph.prune(cfg.min_edge_support, cfg.max_edge_span)
+    graph.hanging_adj_reads = n_hanging_adj  # type: ignore[attr-defined]
+    graph.hanging_support_edges = len(support_edges)  # type: ignore[attr-defined]
     if progress is not None:
         progress.stage("build_graph done", f"{len(graph.edges):,} edges")
     return graph
@@ -1796,19 +1824,16 @@ def _reads_touching_sorted(
         edges = sorted_edges
     index = []
     for edge in edges:
-        if by_block is None:
-            if edge.u // 2 > last_inclusive and edge.v // 2 > last_inclusive:
-                continue
-            if edge.u // 2 < first and edge.v // 2 < first:
-                continue
-        if edge.u // 2 >= len(graph.blocks) or edge.v // 2 >= len(graph.blocks):
+        bu = edge.u // 2
+        bv = edge.v // 2
+        # orig:get_edges_in_range scores an edge only when both vertices lie in
+        # the block window. An edge that merely touches the window stays out,
+        # so those reads do not add to the insertion normalizer's n.
+        if bu < first or bv < first or bu > last_inclusive or bv > last_inclusive:
             continue
-        if graph.blocks[edge.u // 2].is_insertion or graph.blocks[edge.v // 2].is_insertion:
+        if bu >= len(graph.blocks) or bv >= len(graph.blocks):
             continue
-        # Keep only edges that touch the window (same filter as the linear scan).
-        if edge.u // 2 > last_inclusive and edge.v // 2 > last_inclusive:
-            continue
-        if edge.u // 2 < first and edge.v // 2 < first:
+        if graph.blocks[bu].is_insertion or graph.blocks[bv].is_insertion:
             continue
         index.extend((edge, i) for i in _likelihood_read_indices(edge))
     return index
@@ -2619,6 +2644,11 @@ def call_evidence(
 
         tracer = open_trace(chrom)
         trace_clips = softclips
+    n_adj = int(getattr(graph, "hanging_adj_reads", 0))
+    n_sup = int(getattr(graph, "hanging_support_edges", 0))
+    logs.append(
+        f"hanging adjacency: {n_adj} reads span blocks, {n_sup} edges gained support"
+    )
     softclips = None
     gc.collect()
     try:

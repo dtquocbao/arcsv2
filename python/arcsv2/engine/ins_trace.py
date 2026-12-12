@@ -41,12 +41,40 @@ READ_CLASSES = (
     "hanging-distant",
     "split",
 )
+# Normalizer pieces on summary rows. Read rows leave these columns empty.
+# Term order matches orig:compute_normalizing_constant's additions.
+NORM_FIELDS = (
+    "n",
+    "R",
+    "G",
+    "g0",
+    "g1",
+    "g2",
+    "g3",
+    "g4",
+    "g5",
+    "rlen1",
+    "rlen2",
+    "ins_ov1",
+    "ins_ov2",
+    "gap_ov1",
+    "gap_ov2",
+    "t_full",
+    "t_ins1",
+    "t_ins1_gap2",
+    "t_ins2",
+    "t_ins_ins",
+    "t_gap1_ins2",
+    "t_gap1",
+    "t_gap2",
+    "t_gap_gap",
+)
 READS_HEADER = (
     "kind\tsite\ttool\tpath\tbp\tread_key\tread_class\tblock\tblock_start\tblock_end\t"
     "strand\torientation\tanchored\twhich0\toffset\tmate_len\toverlap_mass\t"
     "probability\tlog_probability\t"
     "sum_concordant\tsum_discordant\tsum_hanging_unmapped\tsum_hanging_distant\t"
-    "sum_split\tnormalizer\tpath_ll"
+    "sum_split\tnormalizer\tpath_ll\t" + "\t".join(NORM_FIELDS)
 )
 
 
@@ -668,6 +696,44 @@ def open_read_dump(chrom: str) -> "ReadDump | None":
     return ReadDump(directory, chrom, read_sites())
 
 
+def _fmt_intervals(intervals: tuple[tuple[int, int], ...]) -> str:
+    if not intervals:
+        return "NA"
+    return ",".join(f"{lo}:{hi}" for lo, hi in intervals)
+
+
+def _norm_cells(path, hap, libs, n_reads: int) -> list[str]:
+    """R, g[], read lengths, overlap intervals, and each double-integral group."""
+    from arcsv2.engine.normalizer import normalizer_parts
+
+    lib = libs[0]
+    parts = normalizer_parts(
+        path,
+        hap,
+        lib.cdf_sum,
+        lib.class_probs,
+        lib.read_len_short,
+        lib.read_len_long,
+    )
+    cells = [
+        str(n_reads),
+        str(parts.length),
+        _fmt(parts.total),
+    ]
+    cells.extend(_fmt(value) for value in parts.g)
+    cells.extend((str(parts.rlen1), str(parts.rlen2)))
+    cells.extend(
+        (
+            _fmt_intervals(parts.ins_ov1),
+            _fmt_intervals(parts.ins_ov2),
+            _fmt_intervals(parts.gap_ov1),
+            _fmt_intervals(parts.gap_ov2),
+        )
+    )
+    cells.extend(_fmt(value) for value in parts.terms)
+    return cells
+
+
 def _read_class(read) -> str:
     if read.hanging:
         return "hanging-distant" if read.distant else "hanging-unmapped"
@@ -854,7 +920,7 @@ class ReadDump:
             )
         normalizer = -len(scored.read_p) * scored.log_g
         path_ll = sum(log_ps) + normalizer
-        blanks = [""] * len(READ_CLASSES) + ["", ""]
+        blanks = [""] * (len(READ_CLASSES) + 2 + len(NORM_FIELDS))
         for fields in pending:
             self._handle.write("\t".join(fields + blanks) + "\n")
         summary = [
@@ -881,5 +947,6 @@ class ReadDump:
         summary.extend(_fmt(sums[name]) for name in READ_CLASSES)
         summary.append(_fmt(normalizer))
         summary.append(_fmt(path_ll))
+        summary.extend(_norm_cells(path, hap, libs, len(scored.read_p)))
         self._handle.write("\t".join(summary) + "\n")
         self._handle.flush()

@@ -125,18 +125,13 @@ def _old_reads_touching_sorted(graph, first, last_inclusive, sorted_edges, by_bl
         edges = sorted_edges
     index = []
     for edge in edges:
-        if by_block is None:
-            if edge.u // 2 > last_inclusive and edge.v // 2 > last_inclusive:
-                continue
-            if edge.u // 2 < first and edge.v // 2 < first:
-                continue
-        if edge.u // 2 >= len(graph.blocks) or edge.v // 2 >= len(graph.blocks):
+        bu = edge.u // 2
+        bv = edge.v // 2
+        if bu < first or bv < first or bu > last_inclusive or bv > last_inclusive:
             continue
-        if graph.blocks[edge.u // 2].is_insertion or graph.blocks[edge.v // 2].is_insertion:
+        if bu >= len(graph.blocks) or bv >= len(graph.blocks):
             continue
-        if edge.u // 2 > last_inclusive and edge.v // 2 > last_inclusive:
-            continue
-        if edge.u // 2 < first and edge.v // 2 < first:
+        if graph.blocks[bu].is_insertion or graph.blocks[bv].is_insertion:
             continue
         for i in range(len(edge.reads)):
             if not edge.reads[i].in_likelihood:

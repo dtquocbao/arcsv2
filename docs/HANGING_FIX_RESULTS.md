@@ -179,7 +179,7 @@ More hanging reads are loaded. Compare per chromosome to the 1.8.1 run: `stage_t
 
 ## rc2
 
-Local image `arcsv2-caller:1.9.0-rc2`, built by `scripts/test_caller_rc.sh`. No push. Grace has not been run.
+Local image `arcsv2-caller:1.9.0-rc2`, built by `scripts/test_caller_rc.sh`. No push. The Grace trace later in this section is the measured rc2 result.
 
 ### What rc1 scored
 
@@ -244,4 +244,65 @@ ARCSV_TRACE_OUT=$SCRATCH/arcsv2/data/ins_trace_HG00733_rc2 \
 /usr/bin/sbatch scripts/hpc/ins_trace.sbatch
 ```
 
-The repo `PYTHONPATH` is set by the sbatch. The native module is the one in the rc2 SIF. Pass criteria, not yet measured: `class_probs` `(1,0)` ≈ 0.001 and `(1,-1)` ≈ 0.008–0.010; per-read overlap mass and probability within 0.01 of the original for at least 95% of hanging reads at the three sites; per-site gain within ±10 log units of +247, +204, and +216. Write those numbers here when the job finishes. Do not treat the rc1 gains above as rc2 results.
+The repo `PYTHONPATH` is set by the sbatch. The native module is the one in the rc2 SIF.
+
+### Grace rc2 (measured)
+
+`data/ins_trace_HG00733_rc2`, laptop `export/ins_reads_rc2.tgz`. `class_probs` match the original: chr13 `(1,0)=0.000969`, `(1,-1)=0.007701`; chr20 `0.001359` / `0.010422`. Hanging reads joined per read (site, orientation, offset ±2 bp; 249/252): overlap mass within 0.01 for 249/249; probability within 0.01 for 247/249.
+
+| site | original | rc2 | Δ | hanging Δ (orig / rc2) | normalizer Δ (orig / rc2) |
+|---|---|---|---|---|---|
+| chr13:60888201 | +247.26 | +258.03 | +10.8 | +279.74 / +292.16 | −32.48 / −34.13 |
+| chr20:63235393 | +204.25 | +197.60 | −6.7 | +253.33 / +253.14 | −49.08 / −55.54 |
+| chr20:63441144 | +216.12 | +217.08 | +1.0 | +265.40 / +277.68 | −49.29 / −60.60 |
+
+Two orientation-1 hanging reads stay at probability 0 in the original and about 0.31 in rc2 (chr13 offset −13580 / −13579, chr20:63441144 offset −2062 / −2061). Their overlap mass is about 0.61 in both. The normalizer ratio `log(G_ins/G_ref)` matches to about 0.0001; the Δ differs because the scored read count `n` is higher in rc2 (chr13 1755 vs 1670, chr20:63235393 1091 vs 964, chr20:63441144 583 vs 474). Hanging counts already match.
+
+## rc3
+
+Local image `arcsv2-caller:1.9.0-rc3`, built by `scripts/test_caller_rc.sh`. The rc2 tag and `arcsv2-caller_1.9.0-rc2.tar` are left in place. No push. Grace rc3 has not been run.
+
+### Adjacency
+
+A hanging read resolves the anchored alignment the same way a paired end does, including a split on that read. The read stays on the `(in, out)` edge of `r[0]`'s block. When that alignment spans more than one block, `adj1` is `block_seq_to_path` and each internal join gets one support. `_hanging_probability` returns 0 when that adjacency fails at the first zero-distance placement of the edge's in-vertex, including on the reference path. A forward read that runs into the next block fails that check on both the reference path and an insertion path, which is the chr13 residual. A reverse read that spans the boundary keeps its class probability on a path that contains the join and is 0 on a path that does not.
+
+`graph_log.txt` records `hanging adjacency: N reads span blocks, M edges gained support` for the chromosome that was loaded. This machine has no HG00733 BAM, so those counts are whatever the Grace log prints.
+
+### Normalizer
+
+`compute_normalizing_constant` already uses `p_mapped[1] = class_prob[0] + class_prob[1] + class_prob[3]` and the original `g[0..5]` loops. On the rc2 trace, `log(G_ins/G_ref)` agrees with the original. The normalizer Δ is `-n * log(G_ins/G_ref)`, and rc2's `n` is larger because the insertion window kept edges with only one end inside it. `get_edges_in_range` keeps an edge only when both vertices are in the block window. `_reads_touching_sorted` now does that. Summary rows of `reads.tsv`, for both tools, add `n`, `R`, `G`, `g0`–`g5`, `rlen1` / `rlen2`, the four overlap-interval lists, and the nine `double_int` groups (`t_full` through `t_gap_gap`).
+
+### Tests on this machine
+
+Host `pytest -q`: **251 passed, 25 skipped**, 151 s. `arcsv2_native` is not installed here, so the Rust-vs-Python tests skip. The new tests are a spanning hanging read against a direct port of the zero-distance adjacency check, `compute_normalizing_constant` against a direct port on an insertion path with nonzero class probabilities, and the both-endpoints window filter.
+
+`scripts/test_caller_rc.sh` built `arcsv2-caller:1.9.0-rc3` (`ea0664e55e63`, uncompressed 588,500,564 bytes) and wrote `arcsv2-caller_1.9.0-rc3.tar` (607,437,312 bytes). It did not push. `arcsv2-caller:1.9.0-rc2` is still `d40932195cbe`. Inside the build stage, `cargo test --no-default-features`: **7 passed**. Inside the image, with the native module loaded: **25 passed, 3 skipped** (`tests/test_hanging_fix.py`, `tests/test_rust_bam_identity.py`, `tests/test_samio.py`); the two Rust-vs-Python pair tests ran. The chr20 BAM tests skipped. Smoke reported version `1.9.0-rc3` and the chrSim line, which is the demo BAM (no distant mates):
+
+```text
+library pooled class_probs (1,1)=0.997230 (1,0)=0.001385 (0,1)=0.001385 (1,-1)=0.000000 (-1,1)=0.000000
+```
+
+### Grace (after review, not submitted)
+
+```bash
+scp arcsv2-caller_1.9.0-rc3.tar grace.hprc.tamu.edu:/scratch/user/dtquocbao/arcsv2/sif/
+```
+
+Build the SIF in a compute job. Leave the rc2 SIF where the genome run is using it.
+
+```bash
+mkdir -p $SCRATCH/arcsv2/sif
+singularity build $SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0-rc3.sif \
+  docker-archive://$SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0-rc3.tar
+```
+
+The repo must be `fix/hanging_reads` at the rc3 commit. `ins_trace.sbatch` loads that repo's Python first.
+
+```bash
+cd $SCRATCH/arcsv2/repo
+EXPECT_A2_MISMATCH=1 ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0-rc3.sif \
+ARCSV_TRACE_OUT=$SCRATCH/arcsv2/data/ins_trace_HG00733_rc3 \
+/usr/bin/sbatch scripts/hpc/ins_trace.sbatch
+```
+
+Pass: every joined hanging read has probability within 0.01 of the original; the normalizer Δ is within 1 of the original; each site gain is within ±3 of +247, +204, and +216. Write those numbers here when the job finishes.

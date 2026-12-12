@@ -558,6 +558,8 @@ fn build_graph(
         "block_clip_reads",
         PyArray1::from_vec_bound(py, cols.block_clip_reads),
     )?;
+    out.set_item("hanging_adj_reads", cols.hanging_adj_reads)?;
+    out.set_item("hanging_support_edges", cols.hanging_support_edges)?;
     // Export flag constants for Python rebuild.
     out.set_item("KIND_PE", KIND_PE)?;
     out.set_item("KIND_SPLIT", KIND_SPLIT)?;

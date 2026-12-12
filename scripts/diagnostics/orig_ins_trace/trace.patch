@@ -707,7 +707,10 @@ index 04afd2f..3ff6634 100644
 +        # A mismatch means this dump missed a read; keep the caller's total
 +        # in path_ll so the gap is visible next to the class sums.
 +        path_ll = built if abs(built - real_ll) < 1e-3 else real_ll
++        width = len(_READS_HEADER.split("\t"))
 +        for fields in pending:
++            if len(fields) < width:
++                fields = fields + [""] * (width - len(fields))
 +            self._reads.write("\t".join(fields) + "\n")
 +        summary = [
 +            "summary",
@@ -734,6 +737,11 @@ index 04afd2f..3ff6634 100644
 +            summary.append("%.6f" % sums[name])
 +        summary.append("%.6f" % normalizer)
 +        summary.append("%.6f" % path_ll)
++        summary.extend(
++            _norm_summary_cells(
++                path, blocks, insert_cdf_sums, class_probs, rlen_stats, len(log_ps)
++            )
++        )
 +        self._reads.write("\t".join(summary) + "\n")
 +        self._reads.flush()
 +
@@ -783,12 +791,115 @@ index 04afd2f..3ff6634 100644
 +        prob = 0.0
 +    return mass, prob
 +
++def _fmt_ivs(intervals):
++    if not intervals:
++        return "NA"
++    return ",".join(
++        "%d:%d" % (int(iv.lower_value), int(iv.upper_value)) for iv in intervals
++    )
++
++
++def _norm_summary_cells(path, blocks, insert_cdf_sums, class_probs, rlen_stats, n_reads):
++    """Same columns as ARC-SV2 NORM_FIELDS. Library 0; the trace pools one library."""
++    from arcsv.sv_inference_insertions import (
++        double_int,
++        genome_blocks_gaps,
++        get_gap_overlap_positions,
++        get_insertion_overlap_positions,
++    )
++
++    lib = 0
++    rlen1, rlen2 = int(rlen_stats[lib][0]), int(rlen_stats[lib][1])
++    class_prob = class_probs[lib]
++    blocks_gaps = genome_blocks_gaps(blocks, path)
++    R = sum(len(b) for b in blocks_gaps)
++    if R <= 1:
++        cells = [str(n_reads), str(int(R)), "0.000000"]
++        cells.extend(["0.000000"] * 6)
++        cells.extend([str(rlen1), str(rlen2), "NA", "NA", "NA", "NA"])
++        cells.extend(["0.000000"] * 9)
++        return cells
++    F = insert_cdf_sums[lib]
++
++    def rect(a1, b1, a2, b2):
++        return double_int(F, a1, b1, a2, b2, xmin=0, xmax=R - 1, ymin=0, ymax=R - 1)
++
++    pm = [1.0, class_prob[0] + class_prob[1] + class_prob[3], 0.0, 0.0, 0.0, 0.0]
++    g = [
++        pm[0],
++        pm[1] - pm[0],
++        pm[2] - 2 * pm[1] + pm[0],
++        pm[3] - pm[0],
++        pm[4] - 2 * pm[3] + pm[0],
++        pm[5] - pm[1] - pm[3] + pm[0],
++    ]
++    ins1, _, _ = get_insertion_overlap_positions(path, blocks, rlen1)
++    ins2, _, _ = get_insertion_overlap_positions(path, blocks, rlen2)
++    ins1, ins2 = list(ins1), list(ins2)
++    gap1 = list(get_gap_overlap_positions(path, blocks, rlen1))
++    gap2 = list(get_gap_overlap_positions(path, blocks, rlen2))
++    t_full = g[0] * rect(0, R - 1, 0, R - 1)
++    t_ins1 = 0.0
++    t_ins1_gap2 = 0.0
++    for i1 in ins1:
++        a, b = i1.lower_value + 1, i1.upper_value - 1
++        t_ins1 += g[1] * rect(a, b, 0, R - 1)
++        for i2 in gap2:
++            c, d = i2.lower_value + 1, i2.upper_value - 1
++            t_ins1_gap2 += g[5] * rect(a, b, c, d)
++    t_ins2 = 0.0
++    t_ins_ins = 0.0
++    t_gap1_ins2 = 0.0
++    for i2 in ins2:
++        c, d = i2.lower_value + 1, i2.upper_value - 1
++        t_ins2 += g[1] * rect(0, R - 1, c, d)
++        for i1 in ins1:
++            a, b = i1.lower_value + 1, i1.upper_value - 1
++            t_ins_ins += g[2] * rect(a, b, c, d)
++        for i1 in gap1:
++            a, b = i1.lower_value + 1, i1.upper_value - 1
++            t_gap1_ins2 += g[5] * rect(a, b, c, d)
++    t_gap1 = 0.0
++    for i1 in gap1:
++        a, b = i1.lower_value + 1, i1.upper_value - 1
++        t_gap1 += g[3] * rect(a, b, 0, R - 1)
++    t_gap2 = 0.0
++    t_gap_gap = 0.0
++    for i2 in gap2:
++        c, d = i2.lower_value + 1, i2.upper_value - 1
++        t_gap2 += g[3] * rect(0, R - 1, c, d)
++        for i1 in gap1:
++            a, b = i1.lower_value + 1, i1.upper_value - 1
++            t_gap_gap += g[4] * rect(a, b, c, d)
++    terms = (
++        t_full,
++        t_ins1,
++        t_ins1_gap2,
++        t_ins2,
++        t_ins_ins,
++        t_gap1_ins2,
++        t_gap1,
++        t_gap2,
++        t_gap_gap,
++    )
++    cells = [str(n_reads), str(int(R)), "%.6f" % sum(terms)]
++    cells.extend("%.6f" % value for value in g)
++    cells.extend((str(rlen1), str(rlen2)))
++    cells.extend((_fmt_ivs(ins1), _fmt_ivs(ins2), _fmt_ivs(gap1), _fmt_ivs(gap2)))
++    cells.extend("%.6f" % value for value in terms)
++    return cells
++
++
 +_READS_HEADER = (
 +    "kind\tsite\ttool\tpath\tbp\tread_key\tread_class\tblock\tblock_start\tblock_end\t"
 +    "strand\torientation\tanchored\twhich0\toffset\tmate_len\toverlap_mass\t"
 +    "probability\tlog_probability\t"
 +    "sum_concordant\tsum_discordant\tsum_hanging_unmapped\tsum_hanging_distant\t"
-+    "sum_split\tnormalizer\tpath_ll"
++    "sum_split\tnormalizer\tpath_ll\t"
++    "n\tR\tG\tg0\tg1\tg2\tg3\tg4\tg5\trlen1\trlen2\t"
++    "ins_ov1\tins_ov2\tgap_ov1\tgap_ov2\t"
++    "t_full\tt_ins1\tt_ins1_gap2\tt_ins2\tt_ins_ins\t"
++    "t_gap1_ins2\tt_gap1\tt_gap2\tt_gap_gap"
 +)
 +
 +_BP_HEADER = (

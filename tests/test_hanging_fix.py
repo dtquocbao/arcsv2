@@ -281,8 +281,8 @@ def test_caller_rc_scripts_build_locally_and_do_not_push():
         assert "docker push" not in text
         assert "--target build" in text
         assert "cargo test" in text
-        assert "arcsv2-caller:1.9.0-rc2" in text
-        assert "arcsv2-caller_1.9.0-rc2.tar" in text
+        assert "arcsv2-caller:1.9.0-rc3" in text
+        assert "arcsv2-caller_1.9.0-rc3.tar" in text
         assert "docker save" in text
         assert "tests/test_hanging_fix.py" in text
         assert "tests/test_rust_bam_identity.py" in text
@@ -499,3 +499,169 @@ def test_call_scores_with_nonzero_hanging_class_probs(tmp_path, monkeypatch):
         assert probs[3] > 0
     for batch in seen["score"]:
         assert batch == seen["place"][0]
+
+
+def _ported_hanging_prob(adj, path, u, v, base: float, when_ok: float) -> float:
+    """Direct port of the original zero-distance adj1 check for one hanging read."""
+    from arcsv2.engine.graph import is_adj_satisfied
+
+    v1, v2 = (u, v) if u <= v else (v, u)
+    which2 = [j for j, node in enumerate(path) if node == v2]
+    placed = None
+    for i, node in enumerate(path):
+        if node != v1:
+            continue
+        for j in which2:
+            if (i - j) % 2 != 1:
+                continue
+            if i // 2 == j // 2:
+                placed = i
+                break
+        if placed is not None:
+            break
+    if placed is None or not is_adj_satisfied(adj, path, placed):
+        return 0.0
+    return when_ok
+
+
+def test_spanning_hanging_read_is_zero_without_its_join():
+    """A reverse read that crosses a block boundary is the original's adj case.
+
+    The reference path contains the join, so the probability is the class base.
+    An insertion between the two blocks removes the join and the probability is 0.
+    A forward read fails the in-vertex check on both paths, which is what the
+    chr13 residual does.
+    """
+    from arcsv2.engine.caller import build_graph
+    from arcsv2.engine.graph import create_blocks
+    from arcsv2.engine.library import fit_library
+    from arcsv2.engine.likelihood import _hanging_probability, _hap_blocks
+
+    lib = fit_library([400] * 80, read_len_short=150, read_len_long=150)
+    lib.class_probs = [0.98, 0.008, 0.001, 0.010, 0.001]
+    blocks = create_blocks([(1000, 1000)], 2000)
+    graph = build_graph(
+        blocks,
+        [
+            PairRecord(
+                850, 1100, 0, 0, False, False, 60, 0, 0, hanging=True, distant=True, mate_len=150
+            ),
+            PairRecord(
+                850, 1100, 0, 0, True, False, 60, 0, 0, hanging=True, distant=True, mate_len=150
+            ),
+        ],
+        lib,
+        CallConfig(),
+    )
+    stored = [
+        (edge.u, edge.v, read)
+        for edge in graph.edges.values()
+        for read in edge.reads
+        if read.hanging
+    ]
+    forward = next(item for item in stored if item[2].orientation == 1)
+    reverse = next(item for item in stored if item[2].orientation == 0)
+    assert forward[2].adj1 == (1, 2)
+    assert reverse[2].adj1 == (2, 1)
+    assert graph.hanging_adj_reads == 2
+    assert graph.hanging_support_edges == 1
+    ref = (0, 1, 2, 3)
+    broken = (0, 1, 4, 5, 2, 3)
+    hap = _hap_blocks(blocks + [blocks[0].__class__(0, 0, is_insertion=True, insertion_len=80)])
+    # The broken path's nodes 4, 5 are the insertion; the hap list must be long enough
+    # for the reference path, which only uses the two reference blocks.
+    ref_hap = _hap_blocks(blocks)
+    base = 0.010
+    for u, v, read in (forward, reverse):
+        got_ref = _hanging_probability(None, read, ref, ref_hap, lib, u=u, v=v)
+        got_broken = _hanging_probability(None, read, broken, hap, lib, u=u, v=v)
+        assert got_ref == pytest.approx(_ported_hanging_prob(read.adj1, ref, u, v, base, base))
+        assert got_broken == pytest.approx(_ported_hanging_prob(read.adj1, broken, u, v, base, base))
+    assert _hanging_probability(None, reverse[2], ref, ref_hap, lib, u=reverse[0], v=reverse[1]) == pytest.approx(
+        base
+    )
+    assert _hanging_probability(None, reverse[2], broken, hap, lib, u=reverse[0], v=reverse[1]) == 0.0
+    assert _hanging_probability(None, forward[2], ref, ref_hap, lib, u=forward[0], v=forward[1]) == 0.0
+    assert _hanging_probability(None, forward[2], broken, hap, lib, u=forward[0], v=forward[1]) == 0.0
+
+
+def test_insertion_window_keeps_only_edges_inside_it():
+    from arcsv2.engine.caller import _reads_touching_sorted
+    from arcsv2.engine.graph import Block, Edge, EdgeRead, Graph
+
+    blocks = [Block(0, 100), Block(100, 200), Block(200, 300)]
+    inside = Edge(0, 1, 1, reads=[EdgeRead(10, 0, 1.0, False, 60, "pe")])
+    leaving = Edge(1, 4, 1, reads=[EdgeRead(12, 0, 1.0, False, 60, "pe")])
+    graph = Graph(blocks)
+    graph.edges[(0, 1)] = inside
+    graph.edges[(1, 4)] = leaving
+    reads = _reads_touching_sorted(graph, 0, 1, [inside, leaving])
+    assert [(edge.u, edge.v) for edge, _idx in reads] == [(0, 1)]
+
+
+def test_normalizer_matches_a_direct_port_with_nonzero_class_probs():
+    from arcsv2.engine.library import double_int, fit_library
+    from arcsv2.engine.normalizer import (
+        HapBlock,
+        compute_normalizing_constant,
+        genome_blocks_gaps,
+        get_gap_overlap_positions,
+        get_insertion_overlap_positions,
+    )
+
+    lib = fit_library([400] * 80, read_len_short=151, read_len_long=151)
+    probs = [0.98, 0.008, 0.001, 0.010, 0.001]
+    blocks = [HapBlock(0, 500), HapBlock(0, 316, is_de_novo=True), HapBlock(500, 1000)]
+    path = (0, 1, 2, 3, 4, 5)
+    rlen1, rlen2 = 151, 151
+    got = compute_normalizing_constant(path, blocks, lib.cdf_sum, probs, rlen1, rlen2)
+
+    pieces = genome_blocks_gaps(blocks, path)
+    length = sum(len(block) for block in pieces)
+
+    def rect(a1, b1, a2, b2):
+        return double_int(
+            lib.cdf_sum, a1, b1, a2, b2, xmin=0, xmax=length - 1, ymin=0, ymax=length - 1
+        )
+
+    p_mapped = [1.0, probs[0] + probs[1] + probs[3], 0.0, 0.0, 0.0, 0.0]
+    g = [
+        p_mapped[0],
+        p_mapped[1] - p_mapped[0],
+        p_mapped[2] - 2 * p_mapped[1] + p_mapped[0],
+        p_mapped[3] - p_mapped[0],
+        p_mapped[4] - 2 * p_mapped[3] + p_mapped[0],
+        p_mapped[5] - p_mapped[1] - p_mapped[3] + p_mapped[0],
+    ]
+    ins1 = list(get_insertion_overlap_positions(path, blocks, rlen1)[0])
+    ins2 = list(get_insertion_overlap_positions(path, blocks, rlen2)[0])
+    gap1 = list(get_gap_overlap_positions(path, blocks, rlen1))
+    gap2 = list(get_gap_overlap_positions(path, blocks, rlen2))
+    const = g[0] * rect(0, length - 1, 0, length - 1)
+    for left in ins1:
+        a, b = left.lo + 1, left.hi - 1
+        const += g[1] * rect(a, b, 0, length - 1)
+        for right in gap2:
+            c, d = right.lo + 1, right.hi - 1
+            const += g[5] * rect(a, b, c, d)
+    for right in ins2:
+        c, d = right.lo + 1, right.hi - 1
+        const += g[1] * rect(0, length - 1, c, d)
+        for left in ins1:
+            a, b = left.lo + 1, left.hi - 1
+            const += g[2] * rect(a, b, c, d)
+        for left in gap1:
+            a, b = left.lo + 1, left.hi - 1
+            const += g[5] * rect(a, b, c, d)
+    for left in gap1:
+        a, b = left.lo + 1, left.hi - 1
+        const += g[3] * rect(a, b, 0, length - 1)
+    for right in gap2:
+        c, d = right.lo + 1, right.hi - 1
+        const += g[3] * rect(0, length - 1, c, d)
+        for left in gap1:
+            a, b = left.lo + 1, left.hi - 1
+            const += g[4] * rect(a, b, c, d)
+    assert got == pytest.approx(const)
+    flat = compute_normalizing_constant(path, blocks, lib.cdf_sum, [1.0, 0, 0, 0, 0], rlen1, rlen2)
+    assert got != pytest.approx(flat)
