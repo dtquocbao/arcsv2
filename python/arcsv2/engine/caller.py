@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import math
+import os
 import random
 import sys
 import time
@@ -2269,12 +2270,53 @@ def place_novel_insertions(
     pi: float,
     cfg: CallConfig,
     progress: Progress | None = None,
+    chrom: str = "",
+    trace_clips=None,
+    tracer=None,
 ) -> list[tuple[int, int]]:
     """Test novel insertions at clip or insertion-pair boundaries.
 
     Sizes and the haploid/heterozygous comparison follow orig:do_inference.
     A winning insertion is appended and linked around the boundary.
+
+    ``tracer`` is set only when ``ARCSV2_TRACE_INS`` is set. Unset, this
+    function does not open files or rescore candidates.
     """
+    own_trace = False
+    tracing = bool(os.environ.get("ARCSV2_TRACE_INS"))
+    if not tracing:
+        tracer = None
+    elif tracer is None:
+        from arcsv2.engine.ins_trace import open_trace
+
+        tracer = open_trace(chrom)
+        own_trace = True
+    try:
+        return _place_novel_insertions(
+            graph,
+            breakpoints,
+            libs,
+            pi,
+            cfg,
+            progress,
+            trace_clips,
+            tracer,
+        )
+    finally:
+        if own_trace and tracer is not None:
+            tracer.close()
+
+
+def _place_novel_insertions(
+    graph: Graph,
+    breakpoints: list[Breakpoint],
+    libs: list[LibraryModel],
+    pi: float,
+    cfg: CallConfig,
+    progress: Progress | None,
+    trace_clips,
+    tracer,
+) -> list[tuple[int, int]]:
     if not libs or not breakpoints:
         return []
     width = int(1.1 * libs[0].q_high) if libs[0].q_high else 1000
@@ -2299,6 +2341,8 @@ def place_novel_insertions(
     sorted_edges = sorted(graph.edges.values(), key=lambda item: item.key())
     by_block = _edges_by_block(graph)
     boundary = _boundary_tables(graph.blocks, n_ref)
+    if tracer is not None:
+        tracer.write_breakpoints(graph, breakpoints, candidates, n_ref, trace_clips)
     workers = cfg.threads if cfg.threads > 1 and len(candidates) > 1 else 1
     if workers == 1:
         report_every = max(1, len(candidates) // 20) if candidates else 1
@@ -2309,6 +2353,21 @@ def place_novel_insertions(
             after, chosen, n_reads, pos = _score_one_insertion(
                 graph, bp, n_ref, width, sizes, libs, pi, sorted_edges, by_block, boundary
             )
+            if tracer is not None:
+                tracer.record_test(
+                    graph,
+                    bp,
+                    after,
+                    chosen,
+                    width,
+                    sizes,
+                    libs,
+                    pi,
+                    sorted_edges,
+                    by_block,
+                    n_ref,
+                    boundary,
+                )
             _log_slow_insertion(progress, pos, n_reads, sizes, time.perf_counter() - started)
             if after is None or chosen <= 0:
                 continue
@@ -2329,7 +2388,22 @@ def place_novel_insertions(
             progress,
             boundary,
         )
-        for after, chosen, n_reads, pos, elapsed in scored:
+        for bp, (after, chosen, n_reads, pos, elapsed) in zip(candidates, scored):
+            if tracer is not None:
+                tracer.record_test(
+                    graph,
+                    bp,
+                    after,
+                    chosen,
+                    width,
+                    sizes,
+                    libs,
+                    pi,
+                    sorted_edges,
+                    by_block,
+                    n_ref,
+                    boundary,
+                )
             _log_slow_insertion(progress, pos, n_reads, sizes, elapsed)
             if after is None or chosen <= 0:
                 continue
@@ -2407,6 +2481,10 @@ def call_evidence(
         for name in ("build_graph", "insertions", "genotype"):
             if progress is not None:
                 progress.timings.setdefault(name, 0.0)
+        if os.environ.get("ARCSV2_TRACE_INS"):
+            from arcsv2.engine.ins_trace import take_clusters
+
+            take_clusters()
         return [], logs
     t_graph = time.perf_counter()
     # R2: rust block prep + build_graph when engine=rust. Missing native is an
@@ -2450,6 +2528,13 @@ def call_evidence(
 
     del pairs
     splits = None
+    tracer = None
+    trace_clips = None
+    if os.environ.get("ARCSV2_TRACE_INS"):
+        from arcsv2.engine.ins_trace import open_trace
+
+        tracer = open_trace(chrom)
+        trace_clips = softclips
     softclips = None
     gc.collect()
     try:
@@ -2462,7 +2547,17 @@ def call_evidence(
     t_ins = time.perf_counter()
     if progress is not None:
         progress.stage("insertions", "test novel insertion sites")
-    inserted = place_novel_insertions(graph, breakpoints, libs, pi, cfg, progress=progress)
+    inserted = place_novel_insertions(
+        graph,
+        breakpoints,
+        libs,
+        pi,
+        cfg,
+        progress=progress,
+        chrom=chrom,
+        trace_clips=trace_clips,
+        tracer=tracer,
+    )
     gc.collect()
     try:
         import ctypes
@@ -2567,6 +2662,10 @@ def call_evidence(
         if row is not None:
             rows.append(row)
     rows.sort(key=lambda r: (r.values["chrom"], int(r.values["minbp"]), r.values["rearrangement"]))
+    if os.environ.get("ARCSV2_TRACE_INS") and tracer is not None:
+        tracer.write_loci(graph, merged, pending, evaluated, inserted)
+        tracer.close()
+        tracer = None
     if progress is not None:
         progress.stage("genotype done", f"{len(rows)} calls")
     _record_stage(progress, "genotype", t_geno)
