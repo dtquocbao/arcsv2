@@ -102,7 +102,7 @@ def _build_both(bam: str, chrom: str, start: int | None, end: int | None, thread
         pytest.skip("rust build_graph not available")
 
     cfg = CallConfig(engine="rust", columnar_pairs=True, threads=threads)
-    pairs, extras, splits, _chrom_name, chrom_len, softclips = load_region(
+    pairs, extras, splits, _chrom_name, chrom_len, softclips, _mapstats = load_region(
         bam, chrom, cfg, start, end
     )
     assert isinstance(pairs, Pairs)

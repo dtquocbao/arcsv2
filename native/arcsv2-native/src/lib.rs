@@ -77,6 +77,11 @@ fn load_result_to_py(py: Python<'_>, mut result: LoadResult) -> PyResult<PyObjec
     out.set_item("n_aln", result.n_aln)?;
     out.set_item("n_insert_stat", result.n_insert_stat)?;
     out.set_item("peak_pending", result.peak_pending)?;
+    let mapstats = PyDict::new_bound(py);
+    for (lib, counts) in result.mapstats {
+        mapstats.set_item(lib, counts.to_vec())?;
+    }
+    out.set_item("mapstats", mapstats)?;
 
     // Takes were already turned into clip/split columns. Drop the strings
     // instead of building a Python object per read.

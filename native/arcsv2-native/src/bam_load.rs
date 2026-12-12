@@ -59,6 +59,12 @@ pub struct CompactRead {
     pub left_soft: i64,
     pub right_soft: i64,
     pub has_softclip: bool,
+    /// Reference id of this alignment. -1 when unmapped.
+    pub tid: i32,
+    /// Mate reference id (RNEXT). -1 when unset.
+    pub mate_tid: i32,
+    /// 0-based mate position (PNEXT). -1 when unset.
+    pub mate_pos: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +139,8 @@ pub struct LoadResult {
     pub peak_pending: u64,
     /// Clips and splits derived from ``takes``, in take order.
     pub discover: crate::takes::TakeDiscover,
+    /// Pair-class counts per library. Order (1,1), (1,0), (0,1), (1,-1), (-1,1).
+    pub mapstats: Vec<(u16, [u64; 5])>,
 }
 
 fn cigar_string(rec: &bam::Record) -> String {
@@ -509,21 +517,39 @@ impl<'a> Emitter<'a> {
         // `leftovers` is sorted by arrival sequence: the same order IndexMap
         // yielded after shift_remove (relative insertion order of what remains).
         // The qname was restored from the map key before this call.
+        //
+        // orig:sv_parse_reads.block_parser_handle_hanging builds a synthetic
+        // mate (mapq 0, query length = this read's) and then
+        // block_parser_handle_pair. A mate on another chromosome, or farther
+        // than max_pair_distance, is a distant hanging read. A mapped mate on
+        // the same chromosome within max_pair_distance was not in the fetch:
+        // the original returns without adding a pair ("not hanging, but aln2
+        // was not in fetch range"). mate_len is this read's query length.
         let fetched = self.fetched();
+        let max_distance = self.cfg.max_pair_distance;
         for read in leftovers {
             if !on_target(&read, self.chrom, self.start, self.end) {
                 continue;
             }
             maybe_take(&mut self.takes, &read, fetched);
-            if read.flag & FLAG_MATE_UNMAPPED == 0 {
+            if read.flag & FLAG_UNMAPPED != 0 {
                 continue;
             }
+            let mate_unmapped = read.flag & FLAG_MATE_UNMAPPED != 0;
+            if !mate_unmapped && !leftover_is_distant(&read, max_distance) {
+                continue;
+            }
+            let mate_pos = if mate_unmapped || read.mate_pos < 0 {
+                0
+            } else {
+                read.mate_pos
+            };
             push_pair_fields(
                 &mut self.pairs,
                 read.start,
                 read.start + read.aligned,
-                0,
-                0,
+                mate_pos,
+                mate_pos,
                 read.flag & FLAG_REVERSE != 0,
                 false,
                 read.mapq,
@@ -532,9 +558,163 @@ impl<'a> Emitter<'a> {
                 lib_id(rg_text(&read)),
                 true,
                 qhash(&read.qname),
-                false,
-                0,
+                !mate_unmapped,
+                read.query_len as i32,
             );
+        }
+    }
+}
+
+/// Same-chromosome mate within ``max_pair_distance`` is not distant.
+/// A missing mate reference (``mate_tid < 0``) is another chromosome.
+fn leftover_is_distant(read: &CompactRead, max_distance: i64) -> bool {
+    if read.mate_tid < 0 || read.mate_tid != read.tid {
+        return true;
+    }
+    (read.start - read.mate_pos).abs() > max_distance
+}
+
+/// One same-chromosome read waiting for its mate. Only the fields mapstats reads.
+struct MapWait {
+    mapq: u8,
+    tid: i32,
+    pos: i64,
+    mate_tid: i32,
+    mate_pos: i64,
+    lib_id: u16,
+}
+
+/// orig:bamparser_streaming seen_aln, counting process_aggregate_mapstats.
+struct Mapstats {
+    min_mapq: i64,
+    max_distance: i64,
+    counts: HashMap<u16, [u64; 5]>,
+    waiting: HashMap<String, MapWait>,
+}
+
+impl Mapstats {
+    fn new(min_mapq: i64, max_distance: i64) -> Self {
+        Self {
+            min_mapq,
+            max_distance,
+            counts: HashMap::new(),
+            waiting: HashMap::new(),
+        }
+    }
+
+    fn note(&mut self, read: &CompactRead) {
+        if read.flag & FLAG_UNMAPPED != 0 {
+            return;
+        }
+        let mate_unmapped = read.flag & FLAG_MATE_UNMAPPED != 0;
+        let elsewhere = !mate_unmapped && (read.mate_tid < 0 || read.mate_tid != read.tid);
+        if mate_unmapped || elsewhere {
+            self.unpaired(
+                read.mapq,
+                read.tid,
+                read.start,
+                mate_unmapped,
+                read.mate_tid,
+                read.mate_pos,
+                lib_id(rg_text(read)),
+            );
+            return;
+        }
+        if let Some(earlier) = self.waiting.remove(&read.qname) {
+            self.paired(&earlier, read);
+        } else {
+            self.waiting.insert(
+                read.qname.clone(),
+                MapWait {
+                    mapq: read.mapq,
+                    tid: read.tid,
+                    pos: read.start,
+                    mate_tid: read.mate_tid,
+                    mate_pos: read.mate_pos,
+                    lib_id: lib_id(rg_text(read)),
+                },
+            );
+        }
+    }
+
+    fn finish(&mut self) {
+        let leftover: Vec<MapWait> = self.waiting.drain().map(|(_, wait)| wait).collect();
+        for wait in leftover {
+            self.unpaired(
+                wait.mapq,
+                wait.tid,
+                wait.pos,
+                false,
+                wait.mate_tid,
+                wait.mate_pos,
+                wait.lib_id,
+            );
+        }
+    }
+
+    fn into_rows(self) -> Vec<(u16, [u64; 5])> {
+        let mut rows: Vec<(u16, [u64; 5])> = self.counts.into_iter().collect();
+        rows.sort_by_key(|(lib, _)| *lib);
+        rows
+    }
+
+    fn bump(&mut self, lib: u16, class: usize) {
+        self.counts.entry(lib).or_insert([0; 5])[class] += 1;
+    }
+
+    fn unpaired(
+        &mut self,
+        mapq: u8,
+        tid: i32,
+        pos: i64,
+        mate_unmapped: bool,
+        mate_tid: i32,
+        mate_pos: i64,
+        lib: u16,
+    ) {
+        if i64::from(mapq) < self.min_mapq {
+            return;
+        }
+        if mate_unmapped {
+            self.bump(lib, 1);
+        } else if tid != mate_tid || (pos - mate_pos).abs() > self.max_distance {
+            self.bump(lib, 3);
+        }
+    }
+
+    /// ``arriving`` is aln1, ``earlier`` is aln2. Both are mapped.
+    fn paired(&mut self, earlier: &MapWait, arriving: &CompactRead) {
+        let a_pass = i64::from(arriving.mapq) >= self.min_mapq;
+        let b_pass = i64::from(earlier.mapq) >= self.min_mapq;
+        let is_distant = arriving.tid != earlier.tid
+            || (arriving.start - earlier.pos).abs() > self.max_distance;
+        let is_intra = arriving.tid == earlier.tid;
+        let mut label: Option<usize> = None;
+        let mut add_mirror = false;
+        if a_pass && b_pass && !is_distant {
+            label = Some(0);
+        } else if is_distant {
+            if a_pass {
+                label = Some(3);
+            } else if b_pass {
+                label = Some(4);
+            }
+            if is_intra {
+                add_mirror = true;
+            }
+        }
+        let Some(label) = label else {
+            return;
+        };
+        let lib = lib_id(rg_text(arriving));
+        self.bump(lib, label);
+        if add_mirror {
+            let mirrored = match label {
+                3 => 4,
+                4 => 3,
+                other => other,
+            };
+            self.bump(lib, mirrored);
         }
     }
 }
@@ -675,6 +855,9 @@ fn record_to_compact(
         left_soft,
         right_soft,
         has_softclip,
+        tid: if unmapped { -1 } else { tid },
+        mate_tid: rec.mtid(),
+        mate_pos: rec.mpos(),
     })
 }
 
@@ -743,10 +926,12 @@ impl PendingMates {
 fn merge_compact(
     emitter: &mut Emitter<'_>,
     pending: &mut PendingMates,
+    stats: &mut Mapstats,
     mut compact: CompactRead,
     n_aln: &mut u64,
 ) {
     emitter.note_read(&compact);
+    stats.note(&compact);
     *n_aln += 1;
     if let Some(earlier) = pending.take(compact.qname.as_str()) {
         emitter.emit_joined(earlier, compact);
@@ -760,6 +945,7 @@ fn ingest_batch(
     batch: &mut Vec<bam::Record>,
     emitter: &mut Emitter<'_>,
     pending: &mut PendingMates,
+    stats: &mut Mapstats,
     names: &[String],
     fetched: &str,
     max_nm: Option<i64>,
@@ -781,7 +967,7 @@ fn ingest_batch(
     batch.clear();
     for item in parsed {
         if let Some(compact) = item {
-            merge_compact(emitter, pending, compact, n_aln);
+            merge_compact(emitter, pending, stats, compact, n_aln);
         }
     }
 }
@@ -846,6 +1032,7 @@ pub fn load_bam_region(
     let fetched = chrom.unwrap_or("");
     let mut emitter = Emitter::new(cfg, chrom, start, end);
     let mut pending = PendingMates::new();
+    let mut stats = Mapstats::new(cfg.min_mapq, cfg.max_pair_distance);
     let mut n_aln = 0u64;
     let mut batch: Vec<bam::Record> = Vec::with_capacity(PARSE_CHUNK);
     for result in reader.records() {
@@ -855,6 +1042,7 @@ pub fn load_bam_region(
                 &mut batch,
                 &mut emitter,
                 &mut pending,
+                &mut stats,
                 &names,
                 fetched,
                 max_nm,
@@ -868,6 +1056,7 @@ pub fn load_bam_region(
             &mut batch,
             &mut emitter,
             &mut pending,
+            &mut stats,
             &names,
             fetched,
             max_nm,
@@ -877,6 +1066,8 @@ pub fn load_bam_region(
     }
     let peak_pending = pending.peak as u64;
     emitter.finish_pending(pending.into_ordered());
+    stats.finish();
+    let mapstats = stats.into_rows();
     let discover_cfg = crate::takes::DiscoverCfg {
         min_mapq: cfg.min_mapq,
         min_mapq_softclip: cfg.min_mapq_softclip,
@@ -909,6 +1100,7 @@ pub fn load_bam_region(
         n_insert_stat: emitter.n_insert_stat,
         peak_pending,
         discover,
+        mapstats,
     };
     if result.chrom_name.is_empty() {
         result.chrom_name = chrom.unwrap_or("").to_string();
@@ -919,7 +1111,8 @@ pub fn load_bam_region(
 #[cfg(test)]
 mod tests {
     use super::{
-        rg_text, rname_text, CompactRead, PendingMates, RNAME_FETCHED, RNAME_OTHER, RNAME_STAR,
+        rg_text, rname_text, CompactRead, Emitter, LoadConfig, Mapstats, PendingMates, FLAG_DISTANT,
+        FLAG_HANGING, FLAG_MATE_UNMAPPED, RNAME_FETCHED, RNAME_OTHER, RNAME_STAR,
     };
 
     fn bare(kind: u8, rname: &str, rg: Option<&str>) -> CompactRead {
@@ -940,6 +1133,9 @@ mod tests {
             left_soft: 0,
             right_soft: 0,
             has_softclip: false,
+            tid: 0,
+            mate_tid: -1,
+            mate_pos: -1,
         }
     }
 
@@ -995,5 +1191,78 @@ mod tests {
             leftovers.iter().map(|read| read.start).collect::<Vec<_>>(),
             vec![2, 4, 5, 99]
         );
+    }
+
+    fn placed(
+        qname: &str,
+        start: i64,
+        mapq: u8,
+        tid: i32,
+        mate_tid: i32,
+        mate_pos: i64,
+        flag: u16,
+    ) -> CompactRead {
+        let mut read = bare(RNAME_FETCHED, "", None);
+        read.qname = qname.to_string();
+        read.start = start;
+        read.mapq = mapq;
+        read.tid = tid;
+        read.mate_tid = mate_tid;
+        read.mate_pos = mate_pos;
+        read.flag = flag;
+        read.aligned = 100;
+        read.query_len = 100;
+        read
+    }
+
+    #[test]
+    fn leftover_other_chromosome_is_a_distant_hanging_read() {
+        let cfg = LoadConfig::default();
+        let mut emitter = Emitter::new(&cfg, Some("chr1"), None, None);
+        let cross = placed("x", 2000, 60, 0, 1, 5000, 0x1);
+        let near = placed("n", 5000, 60, 0, 0, 5500, 0x1);
+        let unmapped = placed("u", 3000, 60, 0, 0, 3000, FLAG_MATE_UNMAPPED);
+        emitter.finish_pending(vec![cross, near, unmapped]);
+        assert_eq!(emitter.pairs.len(), 2);
+        let distant = &emitter.pairs[0];
+        assert_eq!(distant.start1, 2000);
+        assert_eq!(distant.start2, 5000);
+        assert_eq!(distant.end2, 5000);
+        assert_eq!(distant.mate_len, 100);
+        assert_eq!(distant.mapq2, 0);
+        assert_ne!(distant.flags & FLAG_HANGING, 0);
+        assert_ne!(distant.flags & FLAG_DISTANT, 0);
+        let hanging = &emitter.pairs[1];
+        assert_eq!(hanging.start1, 3000);
+        assert_eq!(hanging.start2, 0);
+        assert_eq!(hanging.mate_len, 100);
+        assert_ne!(hanging.flags & FLAG_HANGING, 0);
+        assert_eq!(hanging.flags & FLAG_DISTANT, 0);
+    }
+
+    #[test]
+    fn mapstats_follow_process_aggregate_mapstats() {
+        let mut stats = Mapstats::new(20, 2_000_000);
+        // Concordant pair: second arrival is aln1. Both pass, not distant → (1,1).
+        stats.note(&placed("c", 1000, 60, 0, 0, 1300, 0x1));
+        stats.note(&placed("c", 1300, 60, 0, 0, 1000, 0x1));
+        // Mate on another chromosome → unpaired (1,-1).
+        stats.note(&placed("x", 2000, 60, 0, 1, 5000, 0x1));
+        // Mate unmapped → unpaired (1,0).
+        stats.note(&placed("u", 3000, 60, 0, 0, 3000, FLAG_MATE_UNMAPPED));
+        // Same chromosome, farther than max_pair_distance, mate not seen → (1,-1).
+        stats.note(&placed("d", 4000, 60, 0, 0, 3_004_000, 0x1));
+        // Same chromosome within max_pair_distance, mate not seen → no count.
+        stats.note(&placed("n", 5000, 60, 0, 0, 5500, 0x1));
+        // Low MAPQ other chromosome → no count.
+        stats.note(&placed("l", 6000, 10, 0, 1, 8000, 0x1));
+        // Intra-chromosomal distant pair, both pass → (1,-1) plus the mirror (-1,1).
+        stats.note(&placed("f", 7000, 60, 0, 0, 2_507_000, 0x1));
+        stats.note(&placed("f", 2_507_000, 60, 0, 0, 7000, 0x1));
+        stats.finish();
+        let rows = stats.into_rows();
+        assert_eq!(rows.len(), 1);
+        // (1,1)=1, (1,0)=1, (0,1)=0, (1,-1)=3, (-1,1)=1
+        assert_eq!(rows[0].1, [1, 1, 0, 3, 1]);
     }
 }

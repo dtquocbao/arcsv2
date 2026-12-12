@@ -35,7 +35,7 @@ def test_signed_insert_not_tlen_and_unmapped_mates_hang(tmp_path):
             ]
         ),
     )
-    pairs, _extras, _splits, chrom, _end, _clips = load_region(path)
+    pairs, _extras, _splits, chrom, _end, _clips, _mapstats = load_region(path)
     assert chrom == "chr1"
     normal = [pair for pair in pairs if not pair.hanging]
     hanging = [pair for pair in pairs if pair.hanging]
@@ -86,7 +86,7 @@ def test_region_window_keeps_pairs_that_overlap_it(tmp_path):
             ]
         ),
     )
-    pairs, _extras, _splits, _chrom, _end, _clips = load_region(path, start=999, end=2000)
+    pairs, _extras, _splits, _chrom, _end, _clips, _mapstats = load_region(path, start=999, end=2000)
     assert len(pairs) == 1
     assert pairs[0].start1 == 1499
 
@@ -103,7 +103,7 @@ def test_softclips_become_breakpoints(tmp_path):
             ]
         ),
     )
-    _pairs, extras, splits, _chrom, _end, _clips = load_region(path)
+    _pairs, extras, splits, _chrom, _end, _clips, _mapstats = load_region(path)
     assert splits == []
     assert len(extras) == 1
     assert extras[0].start == 1999
@@ -197,7 +197,7 @@ def test_distant_and_unmapped_mates_are_hanging(tmp_path):
             ]
         ),
     )
-    pairs, _extras, _splits, chrom, _end, _clips = load_region(path, chrom="chr1")
+    pairs, _extras, _splits, chrom, _end, _clips, _mapstats = load_region(path, chrom="chr1")
     assert chrom == "chr1"
     assert not any(pair for pair in pairs if not pair.hanging)
     distant = [pair for pair in pairs if pair.distant]
@@ -253,7 +253,7 @@ def test_sam_and_bam_give_identical_calls(tmp_path):
     pysam.index(str(bam_path))
 
     def _loaded(path: str, start: int | None = None, end: int | None = None):
-        pairs, breakpoints, splits, chrom, chrom_end, softclips = load_region(
+        pairs, breakpoints, splits, chrom, chrom_end, softclips, _mapstats = load_region(
             path, chrom="chr1", start=start, end=end
         )
         rows, _logs = call_evidence(pairs, chrom=chrom, chrom_len=max(chrom_end, 20_000))

@@ -62,10 +62,10 @@ def test_rust_python_pairs_identity_chr20_window(rust_threads: int):
     cfg_py = CallConfig(engine="python", columnar_pairs=True, threads=1)
     cfg_rs = CallConfig(engine="rust", columnar_pairs=True, threads=rust_threads)
 
-    pairs_py, extras_py, splits_py, c1, e1, clips_py = load_region(
+    pairs_py, extras_py, splits_py, c1, e1, clips_py, stats_py = load_region(
         bam, chrom, cfg_py, start, end
     )
-    pairs_rs, extras_rs, splits_rs, c2, e2, clips_rs = load_region(
+    pairs_rs, extras_rs, splits_rs, c2, e2, clips_rs, stats_rs = load_region(
         bam, chrom, cfg_rs, start, end
     )
     assert isinstance(pairs_py, Pairs)
@@ -77,6 +77,7 @@ def test_rust_python_pairs_identity_chr20_window(rust_threads: int):
     )
     assert len(splits_py) == len(splits_rs)
     assert len(clips_py) == len(clips_rs)
+    assert stats_py == stats_rs
     assert len(extras_py) == len(extras_rs)
 
 
@@ -99,7 +100,8 @@ def test_rust_python_pairs_identity_chr20_full_optional():
     bam = "/data/work/HG01884/chr20.bam"
     cfg_py = CallConfig(engine="python", columnar_pairs=True, threads=1)
     cfg_rs = CallConfig(engine="rust", columnar_pairs=True, threads=8)
-    pairs_py, _, _, _, _, _ = load_region(bam, "chr20", cfg_py)
-    pairs_rs, _, _, _, _, _ = load_region(bam, "chr20", cfg_rs)
+    pairs_py, _, _, _, _, _, stats_py = load_region(bam, "chr20", cfg_py)
+    pairs_rs, _, _, _, _, _, stats_rs = load_region(bam, "chr20", cfg_rs)
     diffs = _arrays_equal(pairs_py, pairs_rs)
     assert not diffs, "Full chr20 Pairs mismatch:\n  " + "\n  ".join(diffs)
+    assert stats_py == stats_rs

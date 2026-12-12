@@ -87,7 +87,7 @@ def run_pipeline(
 ) -> str:
     cfg = CallConfig()
     chrom_len = fasta_length(reference, chrom) or end0
-    pairs, extras, splits, _name, _inf, softclips = load_region(
+    pairs, extras, splits, _name, _inf, softclips, mapstats = load_region(
         sam, chrom, cfg, start0, end0, reference
     )
     lines: list[str] = [
@@ -96,7 +96,7 @@ def run_pipeline(
         "",
     ]
     dump("clip/split extras (pre-DRP)", extras, focus, lines)
-    libs = _fit_libs(pairs, cfg)
+    libs = _fit_libs(pairs, cfg, mapstats)
     lib = libs[0]
     pi = pi_robust([item.pmf for item in libs], cfg.robustness_parameter)
     rng = random.Random(cfg.seed)

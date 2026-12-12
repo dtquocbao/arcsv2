@@ -85,7 +85,8 @@ class PairRecord:
     qname_hash: int = 0
     # True when the mate is on another chromosome or farther than max_pair_distance.
     distant: bool = False
-    # Query length of the hanging mate. 0 means the mate line was not in the file.
+    # Query length of the hanging mate. A leftover whose mate line was not
+    # fetched uses this read's own query length (orig synthetic mate).
     mate_len: int = 0
 
 
@@ -160,7 +161,7 @@ def _inserts_as_list(values) -> list[int]:
     return [int(x) for x in values.tolist()]
 
 
-def _fit_libs_columnar(pairs, cfg: CallConfig) -> list[LibraryModel]:
+def _fit_libs_columnar(pairs, cfg: CallConfig, mapstats: dict | None = None) -> list[LibraryModel]:
     """Same inserts as the pair loop, gathered with numpy masks.
 
     The mask keeps encounter order. The median is the same element as
@@ -198,27 +199,45 @@ def _fit_libs_columnar(pairs, cfg: CallConfig) -> list[LibraryModel]:
         keep_fb = ~hanging & (insert > 0)
         by_lib = _groups_first_seen(pairs.lib_id[:n][keep_fb], insert[keep_fb])
     listed = {lib_id: _inserts_as_list(inserts) for lib_id, inserts in by_lib.items()}
-    return _libraries_from_inserts(listed, cfg)
+    return _libraries_from_inserts(listed, cfg, mapstats)
 
 
-def _libraries_from_inserts(by_lib: dict[int, list[int]], cfg: CallConfig) -> list[LibraryModel]:
+def _pool_mapstats(mapstats: dict | None) -> dict[tuple[int, int], int]:
+    """Sum class counts the same way ``pool_inserts`` sums insert lists."""
+    pooled: dict[tuple[int, int], int] = {}
+    if not mapstats:
+        return pooled
+    for counts in mapstats.values():
+        for key, value in counts.items():
+            pooled[key] = pooled.get(key, 0) + int(value)
+    return pooled
+
+
+def _libraries_from_inserts(
+    by_lib: dict[int, list[int]],
+    cfg: CallConfig,
+    mapstats: dict | None = None,
+) -> list[LibraryModel]:
     if cfg.pool_libraries:
         inserts = pool_inserts(list(by_lib.values()))
         return [
             fit_library(
                 inserts,
                 name="pooled",
+                mapstats=_pool_mapstats(mapstats),
                 log_c=cfg.discordance_log_c,
                 robustness=cfg.robustness_parameter,
             )
         ]
     libs = []
+    per_lib = mapstats or {}
     for lib_id, inserts in sorted(by_lib.items()):
         libs.append(
             fit_library(
                 inserts,
                 name=f"lib{lib_id}",
                 lib_id=lib_id,
+                mapstats=per_lib.get(lib_id),
                 log_c=cfg.discordance_log_c,
                 robustness=cfg.robustness_parameter,
             )
@@ -229,11 +248,12 @@ def _libraries_from_inserts(by_lib: dict[int, list[int]], cfg: CallConfig) -> li
 def _fit_libs(
     pairs: list[PairRecord] | Sequence,
     cfg: CallConfig,
+    mapstats: dict | None = None,
 ) -> list[LibraryModel]:
     from arcsv2.engine.pairs import Pairs
 
     if isinstance(pairs, Pairs):
-        return _fit_libs_columnar(pairs, cfg)
+        return _fit_libs_columnar(pairs, cfg, mapstats)
     by_lib: dict[int, list[int]] = {}
     for pair in pairs:
         if pair.hanging:
@@ -259,7 +279,7 @@ def _fit_libs(
         for pair in pairs:
             if not pair.hanging and pair.insert > 0:
                 by_lib.setdefault(pair.lib_id, []).append(pair.insert)
-    return _libraries_from_inserts(by_lib, cfg)
+    return _libraries_from_inserts(by_lib, cfg, mapstats)
 
 
 def discover_breakpoints(
@@ -2474,6 +2494,18 @@ def _block_string(tokens: list[tuple[int, int]], blocks: list[Block], start: int
     return "".join(parts)
 
 
+def _class_prob_line(lib: LibraryModel) -> str:
+    """Five pair-class probabilities, order (1,1), (1,0), (0,1), (1,-1), (-1,1)."""
+    probs = list(lib.class_probs)
+    if len(probs) < 5:
+        probs.extend([0.0] * (5 - len(probs)))
+    return (
+        f"library {lib.name} class_probs "
+        f"(1,1)={probs[0]:.6f} (1,0)={probs[1]:.6f} (0,1)={probs[2]:.6f} "
+        f"(1,-1)={probs[3]:.6f} (-1,1)={probs[4]:.6f}"
+    )
+
+
 def call_evidence(
     pairs: list[PairRecord] | Sequence,
     *,
@@ -2487,6 +2519,7 @@ def call_evidence(
     splits: list[SplitHit] | None = None,
     softclips=None,
     progress: Progress | None = None,
+    mapstats: dict | None = None,
 ) -> tuple[list[CallRow], list[str]]:
     """Call SVs from pair records already extracted from one region."""
     cfg = cfg or CallConfig()
@@ -2494,7 +2527,11 @@ def call_evidence(
     t_fit = time.perf_counter()
     if progress is not None:
         progress.stage("fit_libs", f"{len(pairs):,} pairs")
-    libs = libs or _fit_libs(pairs, cfg)
+    libs = libs or _fit_libs(pairs, cfg, mapstats)
+    class_logs = [_class_prob_line(item) for item in libs]
+    if progress is not None:
+        for line in class_logs:
+            progress.log(line)
     lib = libs[0]
     # One π for the sample: median across libraries (orig:compute_pi_robust).
     pi = pi_robust([item.pmf for item in libs], cfg.robustness_parameter)
@@ -2506,6 +2543,7 @@ def call_evidence(
         )
     else:
         logs = []
+    logs = class_logs + logs
     intervals = [(bp.start, bp.end) for bp in breakpoints]
     blocks = create_blocks(intervals, chrom_len, gaps)
     _record_stage(progress, "discover", t_disc)
