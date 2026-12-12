@@ -259,11 +259,15 @@ class LibraryModel:
         return self.class_probs[0]
 
 
-def model_from_mapstats(counts: dict[tuple[int, int], int]) -> list[float]:
+def model_from_mapstats(counts: dict[tuple[int, int], int] | dict | list | tuple | None) -> list[float]:
     """orig:conditional_mappable_model.py::model_from_mapstats.
 
     Adds the mirrored observation so the five pair classes stay symmetric.
+    Index keys and a length-5 sequence are converted to the tuple keys first.
     """
+    from arcsv2.engine.mapstats import as_tuple_counts
+
+    counts = as_tuple_counts(counts)
     classes = [(1, 1), (1, 0), (0, 1), (1, -1), (-1, 1)]
     mirrored = {c: counts.get(c, 0) + counts.get((c[1], c[0]), 0) for c in classes}
     total = sum(mirrored.values())

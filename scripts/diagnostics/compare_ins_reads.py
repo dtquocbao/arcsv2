@@ -274,9 +274,9 @@ def write_readme(path: Path, classes: list[dict[str, str]], hanging: list[dict[s
         "`hom316_minus_ref` is that same difference in `ins_test.tsv`.",
         "`matches_hom316` is 1 when those two agree within 0.05.",
         "Hanging reads are joined on block start and offset.",
-        "ARC-SV2 does not store hanging orientation; that column is NA.",
+        "ARC-SV2 stores hanging orientation: 1 at the out-vertex, 0 at the in-vertex.",
         "The anchored vertex is the one the scorer used.",
-        "The likelihood function is unchanged.",
+        "Overlap mass uses that vertex.",
         "",
     ]
     if not classes:

@@ -819,7 +819,7 @@ class ReadDump:
             if read.hanging:
                 fields = hanging_trace_fields(edge.u, edge.v, read, path, hap, lib)
                 strand = "NA"
-                orientation = "NA"
+                orientation = str(int(read.orientation))
                 anchored = _na(fields["anchored"])
                 which0 = _na(fields["which0"])
                 mass = _fmt(fields["mass"])

@@ -4,10 +4,10 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $Root
 
-$Tag = if ($env:CALLER_RC_TAG) { $env:CALLER_RC_TAG } else { "arcsv2-caller:1.9.0-rc1" }
+$Tag = if ($env:CALLER_RC_TAG) { $env:CALLER_RC_TAG } else { "arcsv2-caller:1.9.0-rc2" }
 $BuildTag = "${Tag}-build"
-$Version = if ($env:CALLER_RC_VERSION) { $env:CALLER_RC_VERSION } else { "1.9.0-rc1" }
-$Tar = if ($env:CALLER_RC_TAR) { $env:CALLER_RC_TAR } else { Join-Path $Root "arcsv2-caller_1.9.0-rc1.tar" }
+$Version = if ($env:CALLER_RC_VERSION) { $env:CALLER_RC_VERSION } else { "1.9.0-rc2" }
+$Tar = if ($env:CALLER_RC_TAR) { $env:CALLER_RC_TAR } else { Join-Path $Root "arcsv2-caller_1.9.0-rc2.tar" }
 
 function Invoke-DockerBash {
     param(

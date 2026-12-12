@@ -39,6 +39,7 @@ def _read_tuple(r: EdgeRead) -> tuple:
         r.adj1,
         r.adj2,
         r.in_likelihood,
+        r.orientation,
     )
 
 

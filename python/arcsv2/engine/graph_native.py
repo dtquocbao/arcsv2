@@ -154,6 +154,7 @@ def graph_from_columns(blocks: list[Block], cols: dict) -> Graph:
         adj2_ptr=np.asarray(cols["read_adj2_ptr"]),
         adj2_len=np.asarray(cols["read_adj2_len"]),
         adj_flat=np.asarray(cols["adj_flat"]),
+        orientation=np.asarray(cols["read_orientation"]),
     )
 
     edge_u = cols["edge_u"]

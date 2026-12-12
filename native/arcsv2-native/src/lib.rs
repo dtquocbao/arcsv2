@@ -541,6 +541,10 @@ fn build_graph(
     out.set_item("read_kind", PyArray1::from_vec_bound(py, cols.read_kind))?;
     out.set_item("read_flags", PyArray1::from_vec_bound(py, cols.read_flags))?;
     out.set_item("read_mate_len", PyArray1::from_vec_bound(py, cols.read_mate_len))?;
+    out.set_item(
+        "read_orientation",
+        PyArray1::from_vec_bound(py, cols.read_orientation),
+    )?;
     out.set_item("read_adj1_ptr", PyArray1::from_vec_bound(py, cols.read_adj1_ptr))?;
     out.set_item("read_adj1_len", PyArray1::from_vec_bound(py, cols.read_adj1_len))?;
     out.set_item("read_adj2_ptr", PyArray1::from_vec_bound(py, cols.read_adj2_ptr))?;

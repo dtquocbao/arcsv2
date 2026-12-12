@@ -11,6 +11,7 @@ from arcsv2.engine.caller import (
     PairRecord,
     _class_prob_line,
     _libraries_from_inserts,
+    _pool_mapstats,
     call_evidence,
 )
 from arcsv2.engine.library import model_from_mapstats
@@ -18,6 +19,7 @@ from arcsv2.engine.mapstats import (
     PAIR_CLASSES,
     MapAln,
     as_class_dicts,
+    as_tuple_counts,
     process_aggregate_mapstats,
 )
 from arcsv2.samio import _lib_id, load_region
@@ -279,8 +281,8 @@ def test_caller_rc_scripts_build_locally_and_do_not_push():
         assert "docker push" not in text
         assert "--target build" in text
         assert "cargo test" in text
-        assert "arcsv2-caller:1.9.0-rc1" in text
-        assert "arcsv2-caller_1.9.0-rc1.tar" in text
+        assert "arcsv2-caller:1.9.0-rc2" in text
+        assert "arcsv2-caller_1.9.0-rc2.tar" in text
         assert "docker save" in text
         assert "tests/test_hanging_fix.py" in text
         assert "tests/test_rust_bam_identity.py" in text
@@ -289,3 +291,211 @@ def test_caller_rc_scripts_build_locally_and_do_not_push():
         assert "smoke_caller_image" in text
         assert "bash -s" not in text
     assert "\r" not in sh
+
+
+def test_index_keys_and_count_arrays_reach_the_same_class_probs():
+    tuples = {(1, 1): 100, (1, 0): 4, (0, 1): 0, (1, -1): 8, (-1, 1): 0}
+    indexed = {0: 100, 1: 4, 2: 0, 3: 8, 4: 0}
+    raw = [100, 4, 0, 8, 0]
+    assert as_tuple_counts(indexed) == tuples
+    assert as_tuple_counts(raw) == tuples
+    expected = model_from_mapstats(tuples)
+    assert model_from_mapstats(indexed) == pytest.approx(expected)
+    assert model_from_mapstats(raw) == pytest.approx(expected)
+    pooled = _pool_mapstats({1: indexed, 2: raw})
+    assert pooled[(1, 0)] == 8
+    assert pooled[(1, -1)] == 16
+    libs = _libraries_from_inserts({0: [300, 400, 500, 600]}, CallConfig(), {0: indexed})
+    assert libs[0].class_probs[1] > 0
+    assert libs[0].class_probs[3] > 0
+
+
+def _cdf(lib, t: int) -> float:
+    if t < 0 or not lib.cdf:
+        return 0.0
+    if t >= len(lib.cdf):
+        return lib.cdf[-1]
+    return lib.cdf[t]
+
+
+def _original_overlap_mass(path, blocks, anchored: int, offset: int, rlen: int, lib) -> float:
+    """Direct port of get_overlap_insertion_probabilities for one read at one vertex."""
+    from arcsv2.engine.normalizer import get_insertion_overlap_positions
+
+    intervals, _, _ = get_insertion_overlap_positions(path, blocks, rlen)
+    which = [i for i, node in enumerate(path) if node == anchored]
+    if not which or not list(intervals):
+        return 0.0
+    idx = which[0]
+    block_5 = sum(len(blocks[path[i] // 2]) for i in range(0, idx - 1, 2))
+    if idx % 2 != path[idx] % 2:
+        block_5 += len(blocks[path[idx] // 2])
+    mass = 0.0
+    if idx % 2 == 1:
+        overall = -block_5 + offset + rlen
+        for interval in intervals:
+            mass += max(0.0, _cdf(lib, interval.hi + overall - 1) - _cdf(lib, interval.lo + overall))
+    else:
+        overall = block_5 + offset
+        for interval in intervals:
+            mass += max(0.0, _cdf(lib, -interval.lo + overall - 1) - _cdf(lib, -interval.hi + overall))
+    return mass
+
+
+def test_orientation_0_uses_in_block_and_orientation_1_uses_out_block():
+    from arcsv2.engine.caller import _remap_edge_read, build_graph
+    from arcsv2.engine.graph import Block, Edge, EdgeRead, create_blocks
+    from arcsv2.engine.library import fit_library
+    from arcsv2.engine.likelihood import _hanging_probability, _hap_blocks, hanging_trace_fields
+
+    lib = fit_library([400] * 80, read_len_short=100, read_len_long=100)
+    lib.class_probs = [0.98, 0.008, 0.001, 0.010, 0.001]
+    blocks = [
+        Block(0, 500),
+        Block(0, 0, is_insertion=True, insertion_len=80),
+        Block(500, 1000),
+    ]
+    hap = _hap_blocks(blocks)
+    path = (0, 1, 2, 3, 4, 5)
+    read0 = EdgeRead(
+        offset=900,
+        lib_id=0,
+        pmapped=lib.pmapped,
+        hanging=True,
+        mapq=60,
+        kind="pe",
+        distant=True,
+        mate_len=100,
+        orientation=0,
+    )
+    read1 = EdgeRead(
+        offset=-200,
+        lib_id=0,
+        pmapped=lib.pmapped,
+        hanging=True,
+        mapq=60,
+        kind="pe",
+        distant=True,
+        mate_len=100,
+        orientation=1,
+    )
+    edge = Edge(0, 1, 0, reads=[read0, read1])
+    fields0 = hanging_trace_fields(0, 1, read0, path, hap, lib)
+    fields1 = hanging_trace_fields(0, 1, read1, path, hap, lib)
+    assert fields0["anchored"] == 0
+    assert fields1["anchored"] == 1
+    mass0 = _original_overlap_mass(path, hap, 0, 900, 100, lib)
+    mass1 = _original_overlap_mass(path, hap, 1, -200, 100, lib)
+    wrong0 = _original_overlap_mass(path, hap, 1, 900, 100, lib)
+    assert fields0["mass"] == pytest.approx(mass0)
+    assert fields1["mass"] == pytest.approx(mass1)
+    assert mass0 != pytest.approx(wrong0)
+    anchored_p = 0.98 + 0.008 + 0.010
+    for read, mass in ((read0, mass0), (read1, mass1)):
+        expected = mass * anchored_p * 0.5 + (1.0 - mass) * 0.010
+        got = _hanging_probability(edge, read, path, hap, lib)
+        assert got == pytest.approx(expected)
+
+    graph_blocks = create_blocks([], 5_000)
+    forward = PairRecord(100, 200, 0, 0, False, False, 60, 0, 0, hanging=True, distant=True, mate_len=100)
+    reverse = PairRecord(300, 400, 0, 0, True, False, 60, 0, 0, hanging=True, mate_len=100)
+    graph = build_graph(graph_blocks, [forward, reverse], lib, CallConfig())
+    stored = {
+        read.offset: read.orientation
+        for edge_i in graph.edges.values()
+        for read in edge_i.reads
+        if read.hanging
+    }
+    assert stored[-100] == 1
+    assert stored[400] == 0
+    remapped = _remap_edge_read(
+        EdgeRead(
+            5, 0, 0.5, True, 60, "pe", distant=True, mate_len=100, orientation=0, adj1=(4, 5), adj2=(6, 7)
+        ),
+        1,
+    )
+    assert remapped.orientation == 0
+
+
+def test_call_scores_with_nonzero_hanging_class_probs(tmp_path, monkeypatch):
+    """``arcsv2 call`` fits the libraries that ``score_path`` then reads."""
+    from typer.testing import CliRunner
+
+    import arcsv2.engine.caller as caller
+    from arcsv2.cli import app
+    from arcsv2.engine.breakpoints import Breakpoint
+
+    seq = "A" * 100
+    qual = "I" * 100
+    rows = []
+    for i, pos in enumerate((1000, 1800, 2600, 3400, 5000, 5800)):
+        rows.append(f"p{i}a\t99\tchr1\t{pos}\t60\t100M\t=\t{pos + 300}\t400\t{seq}\t{qual}")
+        rows.append(f"p{i}a\t147\tchr1\t{pos + 300}\t60\t100M\t=\t{pos}\t-400\t{seq}\t{qual}")
+    rows.append(f"um\t73\tchr1\t4200\t60\t100M\t*\t0\t0\t{seq}\t{qual}")
+    rows.append(f"far\t65\tchr1\t4600\t60\t100M\tchr2\t100\t0\t{seq}\t{qual}")
+    sam = tmp_path / "reads.sam"
+    sam.write_text(_sam("\n".join(rows)), encoding="utf-8")
+    fasta = tmp_path / "ref.fa"
+    fasta.write_text(">chr1\n" + ("N" * 80 + "\n") * 100, encoding="utf-8")
+    gaps = tmp_path / "gaps.bed"
+    gaps.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr("arcsv2.input_checks.validate_call_inputs", lambda *args, **kwargs: None)
+    real_discover = caller.discover_breakpoints
+
+    def discover(pairs, lib, chrom_len, cfg, rng, extra=None, progress=None):
+        found, logs = real_discover(
+            pairs, lib, chrom_len, cfg, rng, extra=extra, progress=progress
+        )
+        if not found:
+            found = [Breakpoint(4000, 4001, n_clip_left=2, n_clip_right=2, clip_pos=4000)]
+        return found, logs
+
+    seen: dict[str, list] = {"place": [], "score": []}
+    real_place = caller.place_novel_insertions
+    real_score = caller.score_path
+
+    def place(graph, breakpoints, libs, *args, **kwargs):
+        seen["place"].append([list(item.class_probs) for item in libs])
+        return real_place(graph, breakpoints, libs, *args, **kwargs)
+
+    def score(path, graph, libs, *args, **kwargs):
+        seen["score"].append([list(item.class_probs) for item in libs])
+        return real_score(path, graph, libs, *args, **kwargs)
+
+    monkeypatch.setattr(caller, "discover_breakpoints", discover)
+    monkeypatch.setattr(caller, "place_novel_insertions", place)
+    monkeypatch.setattr(caller, "score_path", score)
+
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        app,
+        [
+            "call",
+            "-i",
+            str(sam),
+            "-R",
+            str(fasta),
+            "-G",
+            str(gaps),
+            "-o",
+            str(out),
+            "--region",
+            "chr1",
+            "--engine",
+            "python",
+            "--threads",
+            "1",
+        ],
+    )
+    assert result.exit_code == 0, f"{result.output}\n{result.exception}"
+    log = (out / "graph_log.txt").read_text(encoding="utf-8")
+    assert "(1,0)=0.000000" not in log
+    assert "(1,-1)=0.000000" not in log
+    assert seen["place"], "place_novel_insertions was not called"
+    assert seen["score"], "score_path was not called"
+    for probs in seen["place"][0]:
+        assert probs[1] > 0
+        assert probs[3] > 0
+    for batch in seen["score"]:
+        assert batch == seen["place"][0]

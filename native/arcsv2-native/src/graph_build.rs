@@ -102,6 +102,9 @@ struct EdgeReadRec {
     mate_len: i32,
     adj1: Option<Vec<i32>>,
     adj2: Option<Vec<i32>>,
+    /// 1 anchors at the out-vertex, 0 at the in-vertex. Hanging reads use
+    /// `rev1` (positive offset → 0). Other reads stay 1.
+    orientation: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +130,7 @@ pub struct GraphColumns {
     pub read_kind: Vec<u8>,
     pub read_flags: Vec<u8>,
     pub read_mate_len: Vec<i32>,
+    pub read_orientation: Vec<u8>,
     pub read_adj1_ptr: Vec<i32>, // per-read; -1 = None; else index into adj_flat
     pub read_adj1_len: Vec<i32>,
     pub read_adj2_ptr: Vec<i32>,
@@ -729,6 +733,7 @@ fn add_hanging(
             mate_len: pairs.mate_len[i],
             adj1: None,
             adj2: None,
+            orientation: if rev1 { 0 } else { 1 },
         }),
         false,
     );
@@ -843,6 +848,7 @@ fn add_split(
                 mate_len: 0,
                 adj1: None,
                 adj2: None,
+                orientation: 1,
             }),
             false,
         );
@@ -884,6 +890,7 @@ fn add_within_read_pe_support(
                 mate_len: 0,
                 adj1: None,
                 adj2: None,
+                orientation: 1,
             }),
             false,
         );
@@ -1130,6 +1137,7 @@ fn process_pair_edges(
             mate_len: 0,
             adj1: adj_lo,
             adj2: adj_hi,
+            orientation: 1,
         }),
         false,
     );
@@ -1173,6 +1181,7 @@ fn process_pair_edges(
                         mate_len: 0,
                         adj1: None,
                         adj2: None,
+                        orientation: 1,
                     }),
                     false,
                 );
@@ -1206,6 +1215,7 @@ fn edges_to_columns(
     let mut read_kind = Vec::new();
     let mut read_flags = Vec::new();
     let mut read_mate_len = Vec::new();
+    let mut read_orientation = Vec::new();
     let mut read_adj1_ptr = Vec::new();
     let mut read_adj1_len = Vec::new();
     let mut read_adj2_ptr = Vec::new();
@@ -1225,6 +1235,7 @@ fn edges_to_columns(
             read_kind.push(r.kind);
             read_flags.push(r.er_flags);
             read_mate_len.push(r.mate_len);
+            read_orientation.push(r.orientation);
             match r.adj1 {
                 Some(a) if !a.is_empty() => {
                     read_adj1_ptr.push(adj_flat.len() as i32);
@@ -1264,6 +1275,7 @@ fn edges_to_columns(
         read_kind,
         read_flags,
         read_mate_len,
+        read_orientation,
         read_adj1_ptr,
         read_adj1_len,
         read_adj2_ptr,

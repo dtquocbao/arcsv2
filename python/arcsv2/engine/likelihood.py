@@ -8,8 +8,10 @@ is the raw offset, not the insert already adjusted by one shortcut.
 A hanging read with no insertion overlap contributes ``class_probs[1]`` when
 the mate is unmapped and ``class_probs[3]`` when the mate is distant. The
 insertion-overlap term in orig:compute_hanging_edge_likelihood is applied
-when the path contains a novel insertion. The overlap uses the mate query
-length when that line was in the file, and only the first placement (``pr[0]``).
+when the path contains a novel insertion. Orientation 1 anchors at the
+out-vertex and orientation 0 at the in-vertex. The overlap uses the mate
+query length when that line was in the file, and only the first placement
+(``pr[0]``). ``pm[0] + pm[1] + pm[3]`` is the anchored weight, times 0.5.
 
 Diploid likelihood at allele fraction 1/2 follows the paper:
 ``Π [2π + (1-π)(p1 + p2)] / (G1 + G2)^n``.
@@ -45,6 +47,7 @@ class _ReadRow:
         "hanging",
         "distant",
         "mate_len",
+        "orientation",
         "adj1",
         "adj2",
         "u",
@@ -59,6 +62,7 @@ class _ReadRow:
         hanging: bool,
         distant: bool,
         mate_len: int,
+        orientation: int,
         adj1: tuple[int, ...] | None,
         adj2: tuple[int, ...] | None,
         u: int,
@@ -70,6 +74,7 @@ class _ReadRow:
         self.hanging = hanging
         self.distant = distant
         self.mate_len = mate_len
+        self.orientation = orientation
         self.adj1 = adj1
         self.adj2 = adj2
         self.u = u
@@ -86,6 +91,7 @@ class _ReadRow:
             hanging=bool(read.hanging),
             distant=bool(read.distant),
             mate_len=int(read.mate_len),
+            orientation=int(read.orientation),
             adj1=None if adj1 is None else tuple(adj1),
             adj2=None if adj2 is None else tuple(adj2),
             u=edge.u,
@@ -189,7 +195,7 @@ def _hanging_probability(
             overlap_cache[rlen] = intervals
     eu = (edge.u if edge is not None else 0) if u is None else u
     ev = (edge.v if edge is not None else 0) if v is None else v
-    anchored = ev if ev % 2 == 1 else eu
+    anchored = _hanging_anchor(eu, ev, read.orientation)
     which = [i for i, node in enumerate(path) if node == anchored]
     if not which or not list(intervals):
         return base
@@ -209,6 +215,16 @@ def _hanging_probability(
     return mass * anchored_p * 0.5 + (1.0 - mass) * base
 
 
+def _hanging_anchor(u: int, v: int, orientation: int) -> int:
+    """Out-vertex when orientation is 1, in-vertex when it is 0.
+
+    orig:compute_hanging_edge_likelihood anchors at ``max(edge)`` for
+    ``r[0] % 2 == 1`` and at ``min(edge)`` otherwise.
+    """
+    lo, hi = (u, v) if u <= v else (v, u)
+    return hi if int(orientation) == 1 else lo
+
+
 def hanging_trace_fields(
     u: int,
     v: int,
@@ -219,11 +235,11 @@ def hanging_trace_fields(
 ) -> dict[str, int | float | None]:
     """Anchor, ``which[0]``, and overlap mass for one hanging read.
 
-    ARC-SV2 does not store the read's orientation. The anchored vertex is the
-    one ``_hanging_probability`` uses (the out-vertex). Calling this does not
-    change that probability or the path score.
+    Orientation 1 uses the out-vertex and orientation 0 the in-vertex, the
+    same choice as ``_hanging_probability``. Calling this does not change
+    that probability or the path score.
     """
-    anchored = v if v % 2 == 1 else u
+    anchored = _hanging_anchor(u, v, read.orientation)
     which = [i for i, node in enumerate(path) if node == anchored]
     which0 = which[0] if which else None
     return {
@@ -303,7 +319,7 @@ def score_path(
     dist_cache: dict[
         tuple[int, int, tuple[int, ...] | None, tuple[int, ...] | None], list[int]
     ] = {}
-    # Hanging probs for identical (edge ends, offset, mate_len, distant, lib).
+    # Hanging probs for identical (ends, offset, mate_len, distant, lib, orientation).
     hang_cache: dict[tuple, float] = {}
     # Insertion-overlap intervals depend only on path + read length.
     overlap_cache: dict[int, object] = {}
@@ -322,7 +338,7 @@ def score_path(
                 )
                 continue
             rlen = read.mate_len if read.mate_len > 0 else lib.read_len_long
-            key_h = (u, v, read.offset, rlen, read.distant, read.lib_id)
+            key_h = (u, v, read.offset, rlen, read.distant, read.lib_id, int(read.orientation))
             prob = hang_cache.get(key_h)
             if prob is None:
                 prob = _hanging_probability(

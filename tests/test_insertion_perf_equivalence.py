@@ -288,6 +288,7 @@ def _store_for(rows: list[dict]) -> EdgeReadStore:
         adj2_ptr=adj2_ptr,
         adj2_len=adj2_len,
         adj_flat=np.asarray(flat, np.int32),
+        orientation=np.ones(n, np.int8),
     )
 
 

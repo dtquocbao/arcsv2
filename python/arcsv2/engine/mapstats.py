@@ -77,6 +77,23 @@ def process_aggregate_mapstats(
         mapstats[mirrored] = mapstats.get(mirrored, 0) + 1
 
 
+def as_tuple_counts(counts) -> dict[tuple[int, int], int]:
+    """Tuple keys, class-index keys, or a length-5 sequence → tuple counts.
+
+    ``model_from_mapstats`` reads ``(1, 1)``, ``(1, 0)``, and the other three
+    tuples. An index-keyed dict or a raw five-count array is the same data
+    and must not collapse to an empty model.
+    """
+    if not counts:
+        return {}
+    if isinstance(counts, dict):
+        sample = next(iter(counts))
+        if isinstance(sample, tuple):
+            return {tuple(int(part) for part in key): int(value) for key, value in counts.items()}
+        return {PAIR_CLASSES[i]: int(counts.get(i, 0)) for i in range(5)}
+    return {PAIR_CLASSES[i]: int(counts[i]) for i in range(5)}
+
+
 def as_class_dicts(by_lib: dict[int, dict[int, int]]) -> dict[int, dict[tuple[int, int], int]]:
     """Class-index counts → the tuple keys ``model_from_mapstats`` expects.
 

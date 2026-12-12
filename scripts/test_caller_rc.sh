@@ -8,10 +8,10 @@ export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-TAG="${CALLER_RC_TAG:-arcsv2-caller:1.9.0-rc1}"
+TAG="${CALLER_RC_TAG:-arcsv2-caller:1.9.0-rc2}"
 BUILD_TAG="${TAG}-build"
-VERSION="${CALLER_RC_VERSION:-1.9.0-rc1}"
-TAR="${CALLER_RC_TAR:-$ROOT/arcsv2-caller_1.9.0-rc1.tar}"
+VERSION="${CALLER_RC_VERSION:-1.9.0-rc2}"
+TAR="${CALLER_RC_TAR:-$ROOT/arcsv2-caller_1.9.0-rc2.tar}"
 
 echo "=== build stage ==="
 docker build -f Dockerfile.caller --target build \
@@ -87,6 +87,11 @@ echo "=== smoke ==="
 CALLER_IMAGE="$TAG" bash "$ROOT/scripts/smoke_caller_image.sh"
 
 echo "=== docker save ==="
-docker save -o "$TAR" "$TAG"
+# Bind mounts accept the Git-bash /d/ form. docker save does not.
+SAVE_PATH="$TAR"
+if command -v cygpath >/dev/null 2>&1; then
+  SAVE_PATH="$(cygpath -m "$TAR")"
+fi
+docker save -o "$SAVE_PATH" "$TAG"
 echo "saved ${TAR}"
 echo "local only; not pushed"

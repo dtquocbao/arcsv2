@@ -203,12 +203,18 @@ def _fit_libs_columnar(pairs, cfg: CallConfig, mapstats: dict | None = None) -> 
 
 
 def _pool_mapstats(mapstats: dict | None) -> dict[tuple[int, int], int]:
-    """Sum class counts the same way ``pool_inserts`` sums insert lists."""
+    """Sum class counts the same way ``pool_inserts`` sums insert lists.
+
+    Each library may be tuple keys, class-index keys, or a length-5 sequence.
+    ``model_from_mapstats`` only reads the tuple form.
+    """
+    from arcsv2.engine.mapstats import as_tuple_counts
+
     pooled: dict[tuple[int, int], int] = {}
     if not mapstats:
         return pooled
     for counts in mapstats.values():
-        for key, value in counts.items():
+        for key, value in as_tuple_counts(counts).items():
             pooled[key] = pooled.get(key, 0) + int(value)
     return pooled
 
@@ -501,6 +507,7 @@ def _add_hanging(graph: Graph, pair: PairRecord, blocks: list[Block], lib: Libra
             kind="pe",
             distant=pair.distant,
             mate_len=pair.mate_len,
+            orientation=0 if pair.reverse1 else 1,
         ),
     )
 
@@ -1891,6 +1898,7 @@ def _remap_edge_read(read: EdgeRead, lo: int, cache: dict[int, int] | None = Non
         adj1=_remap_adj(read.adj1, lo, cache),
         adj2=_remap_adj(read.adj2, lo, cache),
         in_likelihood=read.in_likelihood,
+        orientation=read.orientation,
     )
 
 

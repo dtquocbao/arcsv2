@@ -176,3 +176,72 @@ singularity exec -B /scratch "$SIF" arcsv2 ml-label \
 ### 4. Runtime and memory
 
 More hanging reads are loaded. Compare per chromosome to the 1.8.1 run: `stage_times.json` (`load_bam`, `total`) in each chromosome directory, and `sacct -j JOBID --format=JobID,Elapsed,MaxRSS,TotalCPU`. No 1.8.1 numbers are repeated here as if they were remeasured.
+
+## rc2
+
+Local image `arcsv2-caller:1.9.0-rc2`, built by `scripts/test_caller_rc.sh`. No push. Grace has not been run.
+
+### What rc1 scored
+
+The rc1 image smoke (`arcsv2 run` on the demo chrSim BAM, 20,216 alignments) wrote:
+
+```text
+library pooled class_probs (1,1)=0.997230 (1,0)=0.001385 (0,1)=0.001385 (1,-1)=0.000000 (-1,1)=0.000000
+```
+
+`(1,-1)` is 0 there because that BAM has no distant mates. The chromosome trace is different. `export/ins_reads_rc1.tgz` has no `graph_log.txt`. The ARC-SV2 `reads.tsv` rows for hanging reads on the reference path have probability `0.000000` and log-probability `-13.682678`, which is `log(π)` when the class probability is 0. So the libraries `place_novel_insertions` and `score_path` used on those `arcsv2 call --region chrN` jobs had `class_probs[1] = class_probs[3] = 0`.
+
+Per-site gain, homozygous 316 bp minus reference (`class_delta.tsv`):
+
+| site | original | ARC-SV2 rc1 |
+|---|---|---|
+| chr13:60888201 | +247.26 | +825.11 |
+| chr20:63235393 | +204.25 | +567.36 |
+| chr20:63441144 | +216.12 | +807.92 |
+
+Distant hanging counts already match the original (94 / 18 / 95). Half of the hanging reads (orientation 0) were anchored at the out-vertex, so their overlap mass was about 0 where the original's was 0.3–0.6. Each credited read was then worth about 12 log units against the floor instead of about 5.
+
+### Class probabilities
+
+`load_bam_region` finishes mapstats and returns `{lib_id: [5 counts]}`. `counts_from_arrays` turns that into tuple keys `(1,1)`, `(1,0)`, `(0,1)`, `(1,-1)`, `(-1,1)`. `call_sam` passes the dict to `call_evidence`, which fits one library list and passes that same list to `place_novel_insertions` and `score_path`. `arcsv2 run` uses `call_sam`.
+
+`model_from_mapstats` only reads those tuples. An index-keyed dict or a raw length-5 array used to miss every lookup and return `[1, 0, 0, 0, 0]`. `_pool_mapstats` and `model_from_mapstats` now convert index keys and length-5 sequences to the tuple keys before summing or dividing. `tests/test_hanging_fix.py::test_call_scores_with_nonzero_hanging_class_probs` runs `arcsv2 call --engine python` on a SAM with a mate-unmapped read and a cross-chromosome mate, and asserts `class_probs[1]` and `class_probs[3]` are nonzero on the library objects `place_novel_insertions` and `score_path` receive, and that `graph_log.txt` is not the zero line.
+
+### Orientation
+
+A hanging read stores orientation on the edge read. Reverse (`rev1`, positive offset) is 0 and anchors at the in-vertex (`min` of the edge). Forward is 1 and anchors at the out-vertex (`max` of the edge). That is `r[0] % 2` in `compute_hanging_edge_likelihood`. The in-vertex CDF branch was already the original formula; the bug was which vertex was chosen. The hang-probability cache key includes orientation. Non-hanging reads stay at orientation 1.
+
+Rust `add_hanging` writes the field, `GraphColumns.read_orientation` carries it, and the Python graph path sets it in `_add_hanging`. `_remap_edge_read` and `_ReadRow` keep it. ARC-SV2 `reads.tsv` writes that integer for hanging reads. The per-read base is still `class_probs[1]` or `class_probs[3]`, and the anchored weight is `class_probs[0] + class_probs[1] + class_probs[3]`, times 0.5.
+
+### Tests on this machine
+
+Host `pytest -q`: **248 passed, 25 skipped**, 153.98 s. `arcsv2_native` is not installed here, so the Rust-vs-Python tests skip.
+
+`scripts/test_caller_rc.sh` built `arcsv2-caller:1.9.0-rc2` (`d40932195cbe`, uncompressed 588,475,944 bytes) and wrote `arcsv2-caller_1.9.0-rc2.tar`. It did not push. Inside the build stage, `cargo test --no-default-features`: **7 passed**. Inside the image, with the native module loaded: **22 passed, 3 skipped** (`tests/test_hanging_fix.py`, `tests/test_rust_bam_identity.py`, `tests/test_samio.py`); the two Rust-vs-Python pair tests ran. The chr20 BAM tests skipped. Smoke reported version `1.9.0-rc2` and the same chrSim line as rc1, which is the demo BAM (no distant mates):
+
+```text
+library pooled class_probs (1,1)=0.997230 (1,0)=0.001385 (0,1)=0.001385 (1,-1)=0.000000 (-1,1)=0.000000
+```
+
+### Grace (after review, not submitted)
+
+```bash
+scp arcsv2-caller_1.9.0-rc2.tar grace.hprc.tamu.edu:/scratch/user/dtquocbao/arcsv2/sif/
+```
+
+Build the SIF in a compute job:
+
+```bash
+mkdir -p $SCRATCH/arcsv2/sif
+singularity build $SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0-rc2.sif \
+  docker-archive://$SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0-rc2.tar
+```
+
+```bash
+cd $SCRATCH/arcsv2/repo
+EXPECT_A2_MISMATCH=1 ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0-rc2.sif \
+ARCSV_TRACE_OUT=$SCRATCH/arcsv2/data/ins_trace_HG00733_rc2 \
+/usr/bin/sbatch scripts/hpc/ins_trace.sbatch
+```
+
+The repo `PYTHONPATH` is set by the sbatch. The native module is the one in the rc2 SIF. Pass criteria, not yet measured: `class_probs` `(1,0)` ≈ 0.001 and `(1,-1)` ≈ 0.008–0.010; per-read overlap mass and probability within 0.01 of the original for at least 95% of hanging reads at the three sites; per-site gain within ±10 log units of +247, +204, and +216. Write those numbers here when the job finishes. Do not treat the rc1 gains above as rc2 results.
