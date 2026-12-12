@@ -282,6 +282,16 @@ Host `pytest -q`: **251 passed, 25 skipped**, 151 s. `arcsv2_native` is not inst
 library pooled class_probs (1,1)=0.997230 (1,0)=0.001385 (0,1)=0.001385 (1,-1)=0.000000 (-1,1)=0.000000
 ```
 
+### Rust vs Python graph, chr20 window
+
+`/data/work/HG01884/chr20.bam` is not on the `arcsv2-data` volume (`/data/work` is empty). The same sample's chr20 extract is `/data/studio_stage/HG01884.chr20.bam` (927 MB, indexed; `samtools view -T … HG01884.cram chr20`). The two window tests were run inside `arcsv2-caller:1.9.0-rc3` with that file linked at the path the test opens, the image's `arcsv2_native` from site-packages, and the repo on `PYTHONPATH`. Region `chr20:10,000,000–11,000,000`, threads 1 and 8:
+
+```text
+2 passed in 4.73s
+```
+
+Edge keys, support, reference flags, and read fields (including `adj1`, `adj2`, and orientation) match. The link was removed afterward. No graph change.
+
 ### Grace (after review, not submitted)
 
 ```bash
