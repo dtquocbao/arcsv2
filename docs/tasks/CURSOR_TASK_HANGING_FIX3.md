@@ -61,4 +61,4 @@ ARCSV_TRACE_OUT=$SCRATCH/arcsv2/data/ins_trace_HG00733_rc3 \
 - the normalizer Δ is within 1 unit of the original's;
 - each site gain is within ±3 of the original's.
 
-Record the numbers under "rc3" in `docs/HANGING_FIX_RESULTS.md`.
+Record the numbers under "rc3" in `docs/tasks/HANGING_FIX_RESULTS.md`.

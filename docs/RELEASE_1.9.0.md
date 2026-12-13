@@ -33,4 +33,4 @@ Per-read trace on the rc3 graph: 502/502 hanging reads within 0.01 of the origin
 - Insertion coordinates, scores, and genotypes move toward the original ARC-SV. Non-insertion calls stay close to 1.8.1.
 - `merged.tab` `af` is the call's own allele fraction, as it has been since caller 1.8.1. The full image writes that column from this release. `af_cohort` is still the last column.
 - `pull_sif.sh` and `run_label.sh` default to `arcsv2_1.9.0.sif`. The caller trace job defaults to `arcsv2-caller_1.9.0.sif`. 1.6.1 remains the frozen baseline.
-- The ML models are unchanged. A 1.9.0 call set is scored with the models fit on 1.7.x calls; that comparison is the overnight test in [RELEASE_1.9.0_RESULTS.md](RELEASE_1.9.0_RESULTS.md).
+- The ML models are unchanged. On the 20 frozen test genomes they give the same AP, precision and recall as on the 1.7.5 calls (deletion 0.998, duplication 0.996, complex 0.973, inversion 0.994). No retraining. Insertions are up 59% and still unlabelled. See [RELEASE_1.9.0_RESULTS.md](tasks/RELEASE_1.9.0_RESULTS.md).

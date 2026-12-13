@@ -7,7 +7,7 @@
 
 ## Why
 
-HG00733 per-read trace (`docs/INS_TRACE_RESULTS.md`; project doc `hg00733-insertion-investigation-2026-12-11`). At original-only insertions, the original's gain comes from 94–95 hanging reads whose mate maps to another chromosome; ARC-SV2 has 0–2 such reads. Where ARC-SV2 does have hanging reads, each one is worth about 12 log units instead of about 5, so the gain doubles (control +416 vs +204). Two causes:
+HG00733 per-read trace (`docs/tasks/INS_TRACE_RESULTS.md`; project doc `hg00733-insertion-investigation-2026-12-11`). At original-only insertions, the original's gain comes from 94–95 hanging reads whose mate maps to another chromosome; ARC-SV2 has 0–2 such reads. Where ARC-SV2 does have hanging reads, each one is worth about 12 log units instead of about 5, so the gain doubles (control +416 vs +204). Two causes:
 
 ### R1. Reads whose mate maps elsewhere are dropped
 
@@ -61,4 +61,4 @@ HG00733 per-read trace (`docs/INS_TRACE_RESULTS.md`; project doc `hg00733-insert
 3. **HG00733 whole genome**, caller only: counts per class after the same merge-filter, and the comparison with original 0.9.7 using the same matching as `hg00733-orig097-vs-arcsv2-comparison` (insertions within 200 bp, others reciprocal overlap ≥ 0.5). Then `ml-label` the non-insertion calls as in `export/hg00733_truth/truth_label_hg00733.sbatch`.
 4. **Runtime and memory** per chromosome vs 1.8.1 (more hanging reads).
 
-Write `docs/HANGING_FIX_RESULTS.md` with these numbers. Do not change ML models or features in this task; note which features are likely to shift (`score_vs_ref`, `score_vs_next`).
+Write `docs/tasks/HANGING_FIX_RESULTS.md` with these numbers. Do not change ML models or features in this task; note which features are likely to shift (`score_vs_ref`, `score_vs_next`).

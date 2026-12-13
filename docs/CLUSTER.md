@@ -240,4 +240,4 @@ Tune `call_mem_mb`, `call_min_per_mb`, `call_threads`, `label_mem_mb`, and `labe
 | `scripts/hpc/pull_sif.sh` | Compute-node pull + smoke |
 | `scripts/hpc/pull_sif.sbatch` | Same as `#SBATCH` job |
 | `scripts/hpc/smoke_sif.sh` | Light version/native check |
-| `docs/CURSOR_TASK_HPC0.md` | Full Grace/FASTER task plan |
+| `archive/docs/CURSOR_TASK_HPC0.md` | Full Grace/FASTER task plan |

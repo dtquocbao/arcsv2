@@ -1,0 +1,131 @@
+{
+  "dataset_version": "ml2-dataset-v1",
+  "n_rows": 340351,
+  "n_samples": 60,
+  "label_counts": {
+    "ml0": {
+      "insertion": {
+        "0": 0,
+        "1": 0,
+        "NA": 78495
+      },
+      "deletion": {
+        "0": 14417,
+        "1": 89009,
+        "NA": 916
+      },
+      "complex": {
+        "0": 5349,
+        "1": 4276,
+        "NA": 415
+      },
+      "duplication": {
+        "0": 3600,
+        "1": 13117,
+        "NA": 202
+      },
+      "inversion": {
+        "0": 96,
+        "1": 145,
+        "NA": 104
+      }
+    },
+    "test": {
+      "insertion": {
+        "0": 0,
+        "1": 0,
+        "NA": 64881
+      },
+      "complex": {
+        "0": 2554,
+        "1": 2099,
+        "NA": 223
+      },
+      "deletion": {
+        "0": 7025,
+        "1": 44217,
+        "NA": 452
+      },
+      "duplication": {
+        "0": 1618,
+        "1": 6865,
+        "NA": 96
+      },
+      "inversion": {
+        "0": 41,
+        "1": 78,
+        "NA": 61
+      }
+    }
+  },
+  "superpopulation_counts": {
+    "ml0": {
+      "EUR": 8,
+      "EAS": 8,
+      "AMR": 8,
+      "AFR": 8,
+      "SAS": 8
+    },
+    "test": {
+      "EUR": 4,
+      "EAS": 4,
+      "AMR": 4,
+      "AFR": 4,
+      "SAS": 4
+    }
+  },
+  "coverage_source_counts": {
+    "ml0": {
+      "computed": 0,
+      "backfill": 210141,
+      "missing": 0
+    },
+    "test": {
+      "computed": 130210,
+      "backfill": 0,
+      "missing": 0
+    }
+  },
+  "blacklist": "ML-0 and ML2 used blacklist: \"\". frac_blacklist was not recomputed (0 where the v0 builder had no bed).",
+  "inputs": {
+    "data_root": "/scratch/user/dtquocbao/arcsv2",
+    "ml0": "/scratch/user/dtquocbao/arcsv2/repo/export/ml0/dataset_v0.tsv.gz",
+    "label_dirs": [
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190"
+    ],
+    "labeled_tables": [
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG00280.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG00323.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG00344.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG00621.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG01433.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG01530.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG01952.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG01969.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG01981.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG02015.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG02583.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG02630.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG02809.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG03583.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG03669.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG03834.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG04160.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/HG04184.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/NA18944.labeled.tsv",
+      "/scratch/user/dtquocbao/arcsv2/data/labels_ml2test_190/NA18945.labeled.tsv"
+    ],
+    "results_dirs": [
+      "/scratch/user/dtquocbao/arcsv2/data/results_ml2test_190"
+    ],
+    "backfill_dir": "/scratch/user/dtquocbao/arcsv2/ml/coverage_backfill",
+    "test_samples": "/scratch/user/dtquocbao/arcsv2/repo/workflows/config/samples.ml2_test20.tsv",
+    "config_dir": "/scratch/user/dtquocbao/arcsv2/repo/workflows/config",
+    "tsv_gz": "/scratch/user/dtquocbao/arcsv2/data/ml2test_190_dataset/dataset_v1.tsv.gz",
+    "parquet": null
+  },
+  "notes": {
+    "na_kept": true,
+    "coverage_imputed": false
+  }
+}

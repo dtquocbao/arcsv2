@@ -1,6 +1,6 @@
 # Cursor task: ML2 step 6: dataset_v1, test-split exclusion, coverage retry
 
-Follow-up to `docs/CURSOR_TASK_ML2_SCALE.md`. Commit 030066d covered steps 1–5. The labeling run on
+Follow-up to `docs/tasks/CURSOR_TASK_ML2_SCALE.md`. Commit 030066d covered steps 1–5. The labeling run on
 Grace is done: 120 new genomes (100 train_add + 20 test) plus the 3-genome pilot, with no failures.
 This task builds what's needed to train and evaluate on them.
 

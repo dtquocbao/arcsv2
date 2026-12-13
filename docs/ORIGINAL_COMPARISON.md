@@ -1,5 +1,7 @@
 # Head-to-head: original ARC-SV vs ARC-SV2 (chr20, HG01884 + NA19700)
 
+**2026-12-13.** This page is the November 2026 chr20 comparison. It is not the later HG00733 insertion comparison. At 1.9.0, 93% of the original's insertions and 91% of all calls are shared. See [RELEASE_1.9.0.md](RELEASE_1.9.0.md).
+
 Goal: run the original ARC-SV on the exact chr20 BAMs ARC-SV2 used, push its calls through the
 same merge-filter and the same haplotype labeler, and compare precision, call counts and runtime.
 Merge-filter: `--min-size 50` plus optional paper BEDs from `label.smk` config

@@ -7,7 +7,7 @@
 
 **Rules:**
 - No AI attribution in commits.
-- Commit only release files. The uncommitted 0.9.6 original-image work (`docker/original/*`, `scripts/publish_ghcr.*`, `scripts/smoke_original_image.*`, `README.md` hunks about 0.9.6, `docs/ORIGINAL_IMAGE.md`, `docs/CURSOR_TASK_ORIGINAL_096_IMAGE.md`, `docker/original/Dockerfile.0.9.6`) stays out. Stash it or commit it separately first, and tell me which.
+- Commit only release files. The uncommitted 0.9.6 original-image work (`docker/original/*`, `scripts/publish_ghcr.*`, `scripts/smoke_original_image.*`, `README.md` hunks about 0.9.6, `docs/ORIGINAL_IMAGE.md`, `docs/tasks/CURSOR_TASK_ORIGINAL_096_IMAGE.md`, `docker/original/Dockerfile.0.9.6`) stays out. Stash it or commit it separately first, and tell me which.
 - Nothing in `export/` is committed, except files that already exist there.
 
 ## Validation summary to put in the release notes
@@ -96,5 +96,5 @@ From the project doc `hg00733-insertion-investigation-2026-12-11`, HG00733, orig
 
 ## Acceptance
 
-- **Part A:** tests pass; both images build and smoke at `1.9.0`; merge commit and tag exist locally; results doc `docs/RELEASE_1.9.0_RESULTS.md` with the commands.
+- **Part A:** tests pass; both images build and smoke at `1.9.0`; merge commit and tag exist locally; results doc `docs/tasks/RELEASE_1.9.0_RESULTS.md` with the commands.
 - **Part B:** the chr20 smoke target and the scoring script work locally on a small fixture (unit test). The full run is only commands, not submitted.

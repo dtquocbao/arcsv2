@@ -95,4 +95,4 @@ Job script `scripts/hpc/ins_trace.sbatch` (both tools, one chromosome per array 
 1. Tracing off: chr21 (or the existing caller golden) `arcsv_out.tab` md5 unchanged. Unit tests pass.
 2. Tracing on: per-chromosome `arcsv_out.tab` identical to the genome run, for both tools.
 3. `compare_ins_trace.py` output for the 6 sites, with `first_difference` filled in. The shared control should show the same decision in both tools.
-4. A results note `docs/INS_TRACE_RESULTS.md`: per site, the first difference and which of H1–H5 it supports. No change to candidate generation in this task. That decision comes after the review.
+4. A results note `docs/tasks/INS_TRACE_RESULTS.md`: per site, the first difference and which of H1–H5 it supports. No change to candidate generation in this task. That decision comes after the review.

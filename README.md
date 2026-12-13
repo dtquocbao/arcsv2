@@ -5,6 +5,7 @@ ARC-SV2 is a clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., *C
 **Status (December 2026)**
 
 - **Release 1.9.0:** insertion calling follows the original ARC-SV leftover-read and hanging-read rules. Per-chromosome tables are no longer byte-identical to 1.6.1. See [docs/RELEASE_1.9.0.md](docs/RELEASE_1.9.0.md).
+- **Agreement with the original ARC-SV (HG00733, 1.9.0):** 93% of the original's insertions and 91% of all calls are shared (1.8.1: 45% / 67%). Matched insertion scores have Spearman 0.994, and genotypes agree 99.4% of the time. Non-insertion precision against the HG00733 assemblies is 83.1% (original 81.3%). See [docs/RELEASE_1.9.0.md](docs/RELEASE_1.9.0.md).
 - **Caller:** on the chr20 benchmark, 59.0% of ARC-SV2 calls validate, against 54.1% for the original ARC-SV. That difference alone is not significant (*p* ≈ 0.16). After Dr. Bo's XGBoost filter it is 89.8% vs 82.1% (*p* ≈ 0.033). See [Benchmarks](#benchmarks).
 - **Label workflow on Grace:** about 6 SU per genome, down from 53, on the 1.7.5 byte-identical caller. The slowest chromosome finishes in under 10 minutes, down from 161. See [Performance on Grace](#performance-on-grace).
 - **Caller-only image for other labs:** `ghcr.io/dtquocbao/arcsv2-caller:1.9.0` (589 MB; the full image is 16.6 GB). From 1.8.1, `merged.tab` `af` matches the original ARC-SV. The 1.8.0 HG00733 run took 44 min on 8 cores (3.4 CPU-hours); 1.9.0 is a different call set. See [Caller-only image](#caller-only-image-for-other-labs).
@@ -40,7 +41,7 @@ ARC-SV2 is a clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., *C
 | `scripts/hpc/` | Grace image pull, controller install, launch, SU reports, performance tools |
 | `scripts/` | Simulators (`simulate.py`, `simulate_haplotypes.py`), data fetch, golden checks, ML dataset and scoring |
 | `tests/`, `tests/oracle/` | pytest; install and run the original ARC-SV as the parity oracle |
-| `docs/` | Method, parity, cluster runbooks, ML results, Cursor task specs (`CURSOR_TASK_*.md`) |
+| `docs/` | Method, parity, cluster runbooks, ML results. Task specs and finished-task notes are in `docs/tasks/` |
 
 Paper mode is the default. Every numeric default in `python/arcsv2/config.py` comes from roadmap §4.12. The §8 extensions, and the optional smoove-style noise filters (`--filter-high-nm`, `--filter-both-mates-clipped`), stay off unless a flag turns them on, so golden scores stay identical.
 
@@ -347,7 +348,7 @@ On Grace's billing SU and CPU-hours are about the same now, because jobs ask for
 | `bash scripts/hpc/profile_call.sh chr1`, then `--report chr1` | cProfile of one chromosome at 1 core. |
 | `bash scripts/hpc/su_report.sh LOG` | Quick per-rule SU from sacct. |
 
-The report scripts pick each run's Snakemake log by the start time in its file name, so overlapping runs do not mix. The full history is in the Cursor task docs: `docs/CURSOR_TASK_CALL_PERF*.md`, `CURSOR_TASK_GENOTYPE_PERF.md` and `CURSOR_TASK_FETCH_PERF.md`.
+The report scripts pick each run's Snakemake log by the start time in its file name, so overlapping runs do not mix. The full history is in `docs/tasks/CURSOR_TASK_CALL_PERF*.md`, `docs/tasks/CURSOR_TASK_GENOTYPE_PERF.md` and `docs/tasks/CURSOR_TASK_FETCH_PERF.md`.
 
 ## Labels
 
@@ -394,6 +395,7 @@ Details are in `docs/LABELS_PLAN.md` and `docs/METHOD.md`.
 
 - **Holdouts:** `scripts/hpc/ml2_eval.sbatch`, with the test split excluded; results in `export/ml2/eval/{sample,chrom}`.
 - **Test set:** `scripts/ml2_test_score.py` fits on the 140 non-test genomes and scores the 20 test genomes once; results in `export/ml2/test/report.md`.
+- **1.9.0 calls:** on the same 20 frozen test genomes the ML2 models give the same AP, precision and recall as on the 1.7.5 calls (deletion 0.998, duplication 0.996, complex 0.973, inversion 0.994). No retraining. Insertions are up 59% and still unlabelled. Report: `export/ml2test_190/report.md`.
 - **Earlier work:** the ML-0 comparison is in `docs/ML1_RESULTS.md`, and the dataset layout in `docs/ML_DATASET.md`.
 
 ## Benchmarks
@@ -406,6 +408,8 @@ Details are in `docs/LABELS_PLAN.md` and `docs/METHOD.md`.
 | ARC-SV2 (`caller-v1.6.1` / `v2fix11`) | 222 / 376 | 59.0% |
 
 Overall Fisher *p* ≈ 0.16. After Dr. Bo's XGBoost the precision is 89.8% vs 82.1% (*p* ≈ 0.033). Details are in `docs/ORIGINAL_COMPARISON.md`, the [report artifact](https://claude.ai/artifact/9tCLAfkKAsnH4ShswQpuZW) and `scripts/analysis/`; large tables are in `docs/DATA.md`.
+
+**Remaining differences from the original.** These are by design. The original writes extra weak duplications, of which about 21% validate. Where several SVs sit at one locus, the original writes MULTI and ARC-SV2 writes one complex call. Insertions are not labelled yet, because the call has no inserted sequence.
 
 **Golden check** against the frozen baseline (`export/v2fix11/`, tag `caller-v1`), reusing BAMs and haplotypes under `/data`:
 

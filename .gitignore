@@ -56,6 +56,13 @@ catalog/
 !tests/fixtures/catalog/**
 manifest.lock.json
 
+# HG00733 bundles and labelled tables (small comparison files are under export/hg00733_1.9.0/)
+export/**/*.tgz
+export/hg00733_compare/
+export/ins_trace_*_x/
+export/hg00733_truth/*.labeled.tsv
+export/hg00733_truth/*.merged.tab
+
 # Ephemeral dry-run fixtures (cluster_dryrun / pytest smoke)
 tests/fixtures/label-smoke/
 haps/sim*.fa

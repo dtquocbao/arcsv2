@@ -62,4 +62,4 @@ ARCSV_TRACE_OUT=$SCRATCH/arcsv2/data/ins_trace_HG00733_rc2 \
 - per-read overlap mass and probability within 0.01 of the original for at least 95% of hanging reads at the 3 sites;
 - per-site gain within ±10 log units of the original (+247, +204, +216).
 
-Write the numbers in `docs/HANGING_FIX_RESULTS.md` under "rc2".
+Write the numbers in `docs/tasks/HANGING_FIX_RESULTS.md` under "rc2".

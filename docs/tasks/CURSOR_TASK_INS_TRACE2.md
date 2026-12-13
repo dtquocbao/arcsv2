@@ -54,7 +54,7 @@ ARC-SV2 read keys: if query names are not kept in the graph, use block, offset a
 
 ## Part B: comparison
 
-`scripts/diagnostics/compare_ins_reads.py`: per site, a table of Δ(log-lik, ins316 − ref) by read class for both tools, and the 20 hanging reads with the largest difference between tools (orientation, anchored vertex, offset, overlap mass). Write `docs/INS_TRACE_RESULTS.md` section "Per-read breakdown": which read class carries the original's gain, and whether H6 explains it.
+`scripts/diagnostics/compare_ins_reads.py`: per site, a table of Δ(log-lik, ins316 − ref) by read class for both tools, and the 20 hanging reads with the largest difference between tools (orientation, anchored vertex, offset, overlap mass). Write `docs/tasks/INS_TRACE_RESULTS.md` section "Per-read breakdown": which read class carries the original's gain, and whether H6 explains it.
 
 ## Part C: compare_ins_trace.py fixes
 

@@ -1,0 +1,9 @@
+cls,tool,none,other_not_validated,other_validated
+CPX,orig,4,2,9
+DEL,orig,19,4,3
+DUP,orig,16,1,16
+INV,orig,0,1,0
+MULTI,orig,8,2,25
+CPX,arcsv2,4,4,17
+DEL,arcsv2,10,2,11
+DUP,arcsv2,5,1,12
