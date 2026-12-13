@@ -115,7 +115,7 @@ def call_sam(
             window = chrom
     prog.stage("start", f"{sam_path}" + (f" ({window})" if window else ""))
     t_load = time.perf_counter()
-    pairs, extras, splits, chrom_name, inferred_len, softclips = load_region(
+    pairs, extras, splits, chrom_name, inferred_len, softclips, mapstats = load_region(
         sam_path, chrom, cfg, start, end, reference, progress=prog
     )
     prog.add_time("load_bam", time.perf_counter() - t_load)
@@ -133,6 +133,7 @@ def call_sam(
         splits=splits,
         softclips=softclips,
         progress=prog,
+        mapstats=mapstats,
     )
     dest = Path(out_tab)
     dest.parent.mkdir(parents=True, exist_ok=True)

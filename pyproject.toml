@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arcsv2"
-version = "0.1.0"
+version = "1.9.0"
 description = "Clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., Cell 2024) and its ML filter."
 readme = "README.md"
 requires-python = ">=3.11"

@@ -34,4 +34,7 @@ WORKDIR /work
 # entrypoint with pytest, snakemake, or bash, so the env bin directory has to
 # be on PATH itself.
 ENV PATH="/opt/conda/bin:$PATH"
+ARG ARCSV2_VERSION=1.9.0
+ENV ARCSV2_VERSION=${ARCSV2_VERSION}
+LABEL org.opencontainers.image.version="${ARCSV2_VERSION}"
 ENTRYPOINT ["arcsv2"]

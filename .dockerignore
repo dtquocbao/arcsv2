@@ -17,6 +17,10 @@ work/
 data/
 .snakemake/
 ref.fa
+# Image archives and cluster images are build products, not build inputs.
+*.tar
+*.tgz
+*.sif
 # Large genomics artifacts (do not ship in the image)
 *.fa.gz
 *.fasta.gz

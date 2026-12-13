@@ -154,6 +154,7 @@ def graph_from_columns(blocks: list[Block], cols: dict) -> Graph:
         adj2_ptr=np.asarray(cols["read_adj2_ptr"]),
         adj2_len=np.asarray(cols["read_adj2_len"]),
         adj_flat=np.asarray(cols["adj_flat"]),
+        orientation=np.asarray(cols["read_orientation"]),
     )
 
     edge_u = cols["edge_u"]
@@ -163,6 +164,8 @@ def graph_from_columns(blocks: list[Block], cols: dict) -> Graph:
     edge_read_ptr = cols["edge_read_ptr"]
 
     graph = Graph(blocks, edge_reads=store)
+    graph.hanging_adj_reads = int(cols.get("hanging_adj_reads", 0))  # type: ignore[attr-defined]
+    graph.hanging_support_edges = int(cols.get("hanging_support_edges", 0))  # type: ignore[attr-defined]
     n_edges = len(edge_u)
     for ei in range(n_edges):
         u = int(edge_u[ei])

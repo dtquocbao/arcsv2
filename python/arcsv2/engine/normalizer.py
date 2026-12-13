@@ -150,23 +150,47 @@ def get_insertion_overlap_positions(
     return invalid, on_de_novo, on_trans
 
 
-def compute_normalizing_constant(
+@dataclass(frozen=True)
+class NormalizerParts:
+    """Pieces of ``compute_normalizing_constant`` for the insertion-read dump.
+
+    ``intervals`` are the open overlap intervals before the closed conversion
+    ``(lo + 1, hi - 1)``. ``terms`` is the nine ``g[k] * double_int`` groups,
+    in the order the original adds them.
+    """
+
+    length: int
+    g: tuple[float, float, float, float, float, float]
+    rlen1: int
+    rlen2: int
+    ins_ov1: tuple[tuple[int, int], ...]
+    ins_ov2: tuple[tuple[int, int], ...]
+    gap_ov1: tuple[tuple[int, int], ...]
+    gap_ov2: tuple[tuple[int, int], ...]
+    terms: tuple[float, float, float, float, float, float, float, float, float]
+    total: float
+
+
+def _iv_pairs(intervals) -> tuple[tuple[int, int], ...]:
+    return tuple((int(iv.lo), int(iv.hi)) for iv in intervals)
+
+
+def normalizer_parts(
     path: list[int] | tuple[int, ...],
     blocks: list[HapBlock],
     cdf_sum: list[float],
     class_prob: list[float],
     rlen1: int,
     rlen2: int,
-) -> float:
-    """Normalizer G_θ. orig:compute_normalizing_constant.
-
-    ``class_prob`` is the mapping-outcome vector. The g[] coefficients follow
-    the original even when several of the six placement classes are zero.
-    """
+) -> NormalizerParts:
+    """Same arithmetic as orig:compute_normalizing_constant, with the parts kept."""
     pieces = genome_blocks_gaps(blocks, path)
     length = sum(len(block) for block in pieces)
+    zeros = (0.0,) * 9
+    empty: tuple[tuple[int, int], ...] = ()
     if length <= 1:
-        return 0.0
+        g0 = (0.0,) * 6
+        return NormalizerParts(length, g0, rlen1, rlen2, empty, empty, empty, empty, zeros, 0.0)
 
     def rect(a1: int, b1: int, a2: int, b2: int) -> float:
         return double_int(
@@ -189,14 +213,14 @@ def compute_normalizing_constant(
         0.0,
         0.0,
     ]
-    g = [
+    g = (
         p_mapped[0],
         p_mapped[1] - p_mapped[0],
         p_mapped[2] - 2 * p_mapped[1] + p_mapped[0],
         p_mapped[3] - p_mapped[0],
         p_mapped[4] - 2 * p_mapped[3] + p_mapped[0],
         p_mapped[5] - p_mapped[1] - p_mapped[3] + p_mapped[0],
-    ]
+    )
 
     ins1, _, _ = get_insertion_overlap_positions(path, blocks, rlen1)
     ins2, _, _ = get_insertion_overlap_positions(path, blocks, rlen2)
@@ -205,29 +229,76 @@ def compute_normalizing_constant(
     ins1_list = list(ins1)
     ins2_list = list(ins2)
 
-    const = g[0] * rect(0, length - 1, 0, length - 1)
+    t_full = g[0] * rect(0, length - 1, 0, length - 1)
+    t_ins1 = 0.0
+    t_ins1_gap2 = 0.0
     for left in ins1_list:
         a, b = left.lo + 1, left.hi - 1
-        const += g[1] * rect(a, b, 0, length - 1)
+        t_ins1 += g[1] * rect(a, b, 0, length - 1)
         for right in gap2:
             c, d = right.lo + 1, right.hi - 1
-            const += g[5] * rect(a, b, c, d)
+            t_ins1_gap2 += g[5] * rect(a, b, c, d)
+    t_ins2 = 0.0
+    t_ins_ins = 0.0
+    t_gap1_ins2 = 0.0
     for right in ins2_list:
         c, d = right.lo + 1, right.hi - 1
-        const += g[1] * rect(0, length - 1, c, d)
+        t_ins2 += g[1] * rect(0, length - 1, c, d)
         for left in ins1_list:
             a, b = left.lo + 1, left.hi - 1
-            const += g[2] * rect(a, b, c, d)
+            t_ins_ins += g[2] * rect(a, b, c, d)
         for left in gap1:
             a, b = left.lo + 1, left.hi - 1
-            const += g[5] * rect(a, b, c, d)
+            t_gap1_ins2 += g[5] * rect(a, b, c, d)
+    t_gap1 = 0.0
     for left in gap1:
         a, b = left.lo + 1, left.hi - 1
-        const += g[3] * rect(a, b, 0, length - 1)
+        t_gap1 += g[3] * rect(a, b, 0, length - 1)
+    t_gap2 = 0.0
+    t_gap_gap = 0.0
     for right in gap2:
         c, d = right.lo + 1, right.hi - 1
-        const += g[3] * rect(0, length - 1, c, d)
+        t_gap2 += g[3] * rect(0, length - 1, c, d)
         for left in gap1:
             a, b = left.lo + 1, left.hi - 1
-            const += g[4] * rect(a, b, c, d)
-    return const
+            t_gap_gap += g[4] * rect(a, b, c, d)
+    terms = (
+        t_full,
+        t_ins1,
+        t_ins1_gap2,
+        t_ins2,
+        t_ins_ins,
+        t_gap1_ins2,
+        t_gap1,
+        t_gap2,
+        t_gap_gap,
+    )
+    return NormalizerParts(
+        length,
+        g,
+        rlen1,
+        rlen2,
+        _iv_pairs(ins1_list),
+        _iv_pairs(ins2_list),
+        _iv_pairs(gap1),
+        _iv_pairs(gap2),
+        terms,
+        sum(terms),
+    )
+
+
+def compute_normalizing_constant(
+    path: list[int] | tuple[int, ...],
+    blocks: list[HapBlock],
+    cdf_sum: list[float],
+    class_prob: list[float],
+    rlen1: int,
+    rlen2: int,
+) -> float:
+    """Normalizer G_θ. orig:compute_normalizing_constant.
+
+    ``class_prob`` is the mapping-outcome vector. The g[] coefficients follow
+    the original even when several of the six placement classes are zero.
+    ``p_mapped[1]`` is ``class_prob[0] + class_prob[1] + class_prob[3]``.
+    """
+    return normalizer_parts(path, blocks, cdf_sum, class_prob, rlen1, rlen2).total

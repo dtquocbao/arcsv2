@@ -8,8 +8,13 @@ is the raw offset, not the insert already adjusted by one shortcut.
 A hanging read with no insertion overlap contributes ``class_probs[1]`` when
 the mate is unmapped and ``class_probs[3]`` when the mate is distant. The
 insertion-overlap term in orig:compute_hanging_edge_likelihood is applied
-when the path contains a novel insertion. The overlap uses the mate query
-length when that line was in the file, and only the first placement (``pr[0]``).
+when the path contains a novel insertion. Orientation 1 anchors at the
+out-vertex and orientation 0 at the in-vertex. A hanging read whose block
+path is longer than one block is 0 unless that adjacency is satisfied at the
+first zero-distance placement of the edge, including on a path with no
+insertion. The overlap uses the mate query length when that line was in the
+file, and only the first placement (``pr[0]``). ``pm[0] + pm[1] + pm[3]`` is
+the anchored weight, times 0.5.
 
 Diploid likelihood at allele fraction 1/2 follows the paper:
 ``Π [2π + (1-π)(p1 + p2)] / (G1 + G2)^n``.
@@ -21,7 +26,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from arcsv2.engine.graph import Block, Edge, EdgeRead, Graph, PathLayout, _flip
+from arcsv2.engine.graph import Block, Edge, EdgeRead, Graph, PathLayout, _flip, is_adj_satisfied
 from arcsv2.engine.library import LibraryModel
 from arcsv2.engine.names import path_nodes_to_tokens
 from arcsv2.engine.normalizer import (
@@ -45,6 +50,7 @@ class _ReadRow:
         "hanging",
         "distant",
         "mate_len",
+        "orientation",
         "adj1",
         "adj2",
         "u",
@@ -59,6 +65,7 @@ class _ReadRow:
         hanging: bool,
         distant: bool,
         mate_len: int,
+        orientation: int,
         adj1: tuple[int, ...] | None,
         adj2: tuple[int, ...] | None,
         u: int,
@@ -70,6 +77,7 @@ class _ReadRow:
         self.hanging = hanging
         self.distant = distant
         self.mate_len = mate_len
+        self.orientation = orientation
         self.adj1 = adj1
         self.adj2 = adj2
         self.u = u
@@ -86,6 +94,7 @@ class _ReadRow:
             hanging=bool(read.hanging),
             distant=bool(read.distant),
             mate_len=int(read.mate_len),
+            orientation=int(read.orientation),
             adj1=None if adj1 is None else tuple(adj1),
             adj2=None if adj2 is None else tuple(adj2),
             u=edge.u,
@@ -145,6 +154,26 @@ def _path_has_insertion(path: tuple[int, ...], blocks: list[HapBlock]) -> bool:
     return False
 
 
+def _hanging_zero_index(path: tuple[int, ...] | list[int], u: int, v: int) -> int | None:
+    """Path index of ``min(u, v)`` at the first placement with block distance 0.
+
+    orig:get_block_distances_between_nodes walks v1's positions, then v2's, and
+    keeps the first distance that is 0. Distance is 0 when the two indices sit
+    on the same block visit (``i // 2 == j // 2``).
+    """
+    v1, v2 = (u, v) if u <= v else (v, u)
+    which2 = [j for j, node in enumerate(path) if node == v2]
+    for i, node in enumerate(path):
+        if node != v1:
+            continue
+        for j in which2:
+            if (i - j) % 2 != 1:
+                continue
+            if i // 2 == j // 2:
+                return i
+    return None
+
+
 def _hanging_probability(
     edge: Edge | None,
     read: EdgeRead,
@@ -163,6 +192,15 @@ def _hanging_probability(
     orig:compute_hanging_edge_likelihood. Only the first placement of the
     anchored node is used, matching ``pr[0]`` in that function.
     """
+    eu = (edge.u if edge is not None else 0) if u is None else u
+    ev = (edge.v if edge is not None else 0) if v is None else v
+    # orig:compute_edge_likelihood zeros every hanging read when the edge has
+    # no opposite-parity placement, and zeros one read when adj1 fails at the
+    # first placement whose block distance is 0. That applies on the reference
+    # path too: a forward read that crosses the next block fails at the in-vertex.
+    placed = _hanging_zero_index(path, eu, ev)
+    if placed is None or not is_adj_satisfied(getattr(read, "adj1", None), path, placed):
+        return 0.0
     class_index = 3 if read.distant else 1
     base = lib.class_probs[class_index] if len(lib.class_probs) > class_index else 0.0
     anchored_p = 0.0
@@ -187,9 +225,7 @@ def _hanging_probability(
         intervals, _, _ = get_insertion_overlap_positions(path, blocks, rlen)
         if overlap_cache is not None:
             overlap_cache[rlen] = intervals
-    eu = (edge.u if edge is not None else 0) if u is None else u
-    ev = (edge.v if edge is not None else 0) if v is None else v
-    anchored = ev if ev % 2 == 1 else eu
+    anchored = _hanging_anchor(eu, ev, read.orientation)
     which = [i for i, node in enumerate(path) if node == anchored]
     if not which or not list(intervals):
         return base
@@ -207,6 +243,71 @@ def _hanging_probability(
         for interval in intervals:
             mass += max(0.0, _cdf(lib, -interval.lo + overall - 1) - _cdf(lib, -interval.hi + overall))
     return mass * anchored_p * 0.5 + (1.0 - mass) * base
+
+
+def _hanging_anchor(u: int, v: int, orientation: int) -> int:
+    """Out-vertex when orientation is 1, in-vertex when it is 0.
+
+    orig:compute_hanging_edge_likelihood anchors at ``max(edge)`` for
+    ``r[0] % 2 == 1`` and at ``min(edge)`` otherwise.
+    """
+    lo, hi = (u, v) if u <= v else (v, u)
+    return hi if int(orientation) == 1 else lo
+
+
+def hanging_trace_fields(
+    u: int,
+    v: int,
+    read: EdgeRead,
+    path: tuple[int, ...],
+    blocks: list[HapBlock],
+    lib: LibraryModel,
+) -> dict[str, int | float | None]:
+    """Anchor, ``which[0]``, and overlap mass for one hanging read.
+
+    Orientation 1 uses the out-vertex and orientation 0 the in-vertex, the
+    same choice as ``_hanging_probability``. Calling this does not change
+    that probability or the path score.
+    """
+    anchored = _hanging_anchor(u, v, read.orientation)
+    which = [i for i, node in enumerate(path) if node == anchored]
+    which0 = which[0] if which else None
+    return {
+        "anchored": anchored,
+        "which0": which0,
+        "mass": _hanging_overlap_mass(read, path, blocks, lib, which),
+    }
+
+
+def _hanging_overlap_mass(
+    read: EdgeRead,
+    path: tuple[int, ...],
+    blocks: list[HapBlock],
+    lib: LibraryModel,
+    which: list[int],
+) -> float:
+    """Overlap mass inside ``_hanging_probability``. Zero when that term is not applied."""
+    if not which or not _path_has_insertion(path, blocks):
+        return 0.0
+    rlen = read.mate_len if read.mate_len > 0 else lib.read_len_long
+    intervals, _, _ = get_insertion_overlap_positions(path, blocks, rlen)
+    if not list(intervals):
+        return 0.0
+    idx = which[0]
+    block_5 = sum(len(blocks[path[i] // 2]) for i in range(0, idx - 1, 2))
+    if idx % 2 != path[idx] % 2:
+        block_5 += len(blocks[path[idx] // 2])
+    offset = read.offset
+    mass = 0.0
+    if idx % 2 == 1:
+        overall = -block_5 + offset + rlen
+        for interval in intervals:
+            mass += max(0.0, _cdf(lib, interval.hi + overall - 1) - _cdf(lib, interval.lo + overall))
+    else:
+        overall = block_5 + offset
+        for interval in intervals:
+            mass += max(0.0, _cdf(lib, -interval.lo + overall - 1) - _cdf(lib, -interval.hi + overall))
+    return mass
 
 
 @dataclass
@@ -248,8 +349,10 @@ def score_path(
     dist_cache: dict[
         tuple[int, int, tuple[int, ...] | None, tuple[int, ...] | None], list[int]
     ] = {}
-    # Hanging probs for identical (edge ends, offset, mate_len, distant, lib).
+    # Hanging probs for identical (ends, offset, mate_len, distant, lib, orientation, adj).
     hang_cache: dict[tuple, float] = {}
+    # First zero-distance placement of an edge, shared by every hanging read on it.
+    zero_cache: dict[tuple[int, int], int | None] = {}
     # Insertion-overlap intervals depend only on path + read length.
     overlap_cache: dict[int, object] = {}
     read_p: list[float] = []
@@ -260,6 +363,13 @@ def score_path(
     for u, v, read in stream:
         lib = libs[min(read.lib_id, len(libs) - 1)]
         if read.hanging:
+            placed = zero_cache.get((u, v))
+            if (u, v) not in zero_cache:
+                placed = _hanging_zero_index(path, u, v)
+                zero_cache[(u, v)] = placed
+            if placed is None or not is_adj_satisfied(getattr(read, "adj1", None), path, placed):
+                read_p.append(0.0)
+                continue
             if not path_has_ins:
                 class_index = 3 if read.distant else 1
                 read_p.append(
@@ -267,7 +377,16 @@ def score_path(
                 )
                 continue
             rlen = read.mate_len if read.mate_len > 0 else lib.read_len_long
-            key_h = (u, v, read.offset, rlen, read.distant, read.lib_id)
+            key_h = (
+                u,
+                v,
+                read.offset,
+                rlen,
+                read.distant,
+                read.lib_id,
+                int(read.orientation),
+                read.adj1,
+            )
             prob = hang_cache.get(key_h)
             if prob is None:
                 prob = _hanging_probability(

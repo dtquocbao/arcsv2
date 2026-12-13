@@ -55,6 +55,9 @@ class EdgeRead:
     # Distant mates use class_probs[3]. mate_len is the unmapped or distant query length.
     distant: bool = False
     mate_len: int = 0
+    # 1 anchors at the out-vertex, 0 at the in-vertex (orig: r[0] % 2).
+    # A reverse hanging read has a positive offset and orientation 0.
+    orientation: int = 1
     # True when this read incremented edge.support (PE adjacency gate or split).
     supports_adjacency: bool = False
     # Block path of each end, aligned to ``edge.u`` / ``edge.v`` (u < v).
@@ -87,6 +90,7 @@ class EdgeReadStore:
     adj2_ptr: np.ndarray
     adj2_len: np.ndarray
     adj_flat: np.ndarray
+    orientation: np.ndarray
 
     def nbytes(self) -> int:
         return int(
@@ -102,6 +106,7 @@ class EdgeReadStore:
             + self.adj2_ptr.nbytes
             + self.adj2_len.nbytes
             + self.adj_flat.nbytes
+            + self.orientation.nbytes
         )
 
 
@@ -171,6 +176,10 @@ class EdgeReadView:
     @property
     def mate_len(self) -> int:
         return int(self._store.mate_len[self._i])
+
+    @property
+    def orientation(self) -> int:
+        return int(self._store.orientation[self._i])
 
     @property
     def supports_adjacency(self) -> bool:

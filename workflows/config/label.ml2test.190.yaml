@@ -1,0 +1,93 @@
+# 1.9.0 re-call of the 20 frozen ML2 test genomes.
+# Same BEDs and call resources as the ML2 Grace configs (call_threads 2, 15 GB).
+# Blacklist stays empty, as in the dataset_v1 build.
+# Haplotypes are the files already under data/haps from that run; URLs are in samples.ml2_test20.tsv.
+# Launch with --jobs 120 (3ffe121). Do not use results_ml2_test or labels_ml2_test.
+container: /scratch/user/dtquocbao/arcsv2/sif/arcsv2_1.9.0.sif
+data_root: /scratch/user/dtquocbao/arcsv2/data
+results_dir: results_ml2test_190
+labels_dir: labels_ml2test_190
+reference: /scratch/user/dtquocbao/arcsv2/ref/GRCh38_full_analysis_set_plus_decoy_hla.fa
+gaps: /scratch/user/dtquocbao/arcsv2/ref/gaps.bed
+unreliable: /scratch/user/dtquocbao/arcsv2/ref/unreliable.bed
+simple_repeats: /scratch/user/dtquocbao/arcsv2/ref/simple_repeats.bed
+segdups: /scratch/user/dtquocbao/arcsv2/ref/segdups.bed
+blacklist: ""
+context_gaps: /scratch/user/dtquocbao/arcsv2/ref/gaps.bed
+context_segdups: /scratch/user/dtquocbao/arcsv2/ref/segdups.bed
+context_simple_repeats: /scratch/user/dtquocbao/arcsv2/ref/simple_repeats.bed
+fetch_sort: auto
+engine: rust
+chroms:
+  - chr1
+  - chr2
+  - chr3
+  - chr4
+  - chr5
+  - chr6
+  - chr7
+  - chr8
+  - chr9
+  - chr10
+  - chr11
+  - chr12
+  - chr13
+  - chr14
+  - chr15
+  - chr16
+  - chr17
+  - chr18
+  - chr19
+  - chr20
+  - chr21
+  - chr22
+  - chrX
+samples:
+  - HG00280
+  - HG00323
+  - HG00344
+  - HG00621
+  - HG01433
+  - HG01530
+  - HG01952
+  - HG01969
+  - HG01981
+  - HG02015
+  - HG02583
+  - HG02630
+  - HG02809
+  - HG03583
+  - HG03669
+  - HG03834
+  - HG04160
+  - HG04184
+  - NA18944
+  - NA18945
+cram:
+  HG00280: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3241788/HG00280.final.cram
+  HG00323: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3240240/HG00323.final.cram
+  HG00344: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3240250/HG00344.final.cram
+  HG00621: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3988803/HG00621.final.cram
+  HG01433: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3988882/HG01433.final.cram
+  HG01530: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3241936/HG01530.final.cram
+  HG01952: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3988958/HG01952.final.cram
+  HG01969: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3988962/HG01969.final.cram
+  HG01981: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3988966/HG01981.final.cram
+  HG02015: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3988974/HG02015.final.cram
+  HG02583: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3242368/HG02583.final.cram
+  HG02630: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3989040/HG02630.final.cram
+  HG02809: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3989077/HG02809.final.cram
+  HG03583: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3242584/HG03583.final.cram
+  HG03669: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3989197/HG03669.final.cram
+  HG03834: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3989225/HG03834.final.cram
+  HG04160: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3989250/HG04160.final.cram
+  HG04184: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/additional_698_related/data/ERR3989253/HG04184.final.cram
+  NA18944: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3239395/NA18944.final.cram
+  NA18945: https://1000genomes.s3.amazonaws.com/1000G_2504_high_coverage/data/ERR3239396/NA18945.final.cram
+sequential: false
+call_threads: 2
+call_mem_mb: 15000
+call_min_per_mb: 2.0
+label_threads: 4
+label_mem_mb: 30000
+threads: 2

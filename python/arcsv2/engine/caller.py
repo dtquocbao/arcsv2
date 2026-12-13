@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import math
+import os
 import random
 import sys
 import time
@@ -84,7 +85,8 @@ class PairRecord:
     qname_hash: int = 0
     # True when the mate is on another chromosome or farther than max_pair_distance.
     distant: bool = False
-    # Query length of the hanging mate. 0 means the mate line was not in the file.
+    # Query length of the hanging mate. A leftover whose mate line was not
+    # fetched uses this read's own query length (orig synthetic mate).
     mate_len: int = 0
 
 
@@ -159,7 +161,7 @@ def _inserts_as_list(values) -> list[int]:
     return [int(x) for x in values.tolist()]
 
 
-def _fit_libs_columnar(pairs, cfg: CallConfig) -> list[LibraryModel]:
+def _fit_libs_columnar(pairs, cfg: CallConfig, mapstats: dict | None = None) -> list[LibraryModel]:
     """Same inserts as the pair loop, gathered with numpy masks.
 
     The mask keeps encounter order. The median is the same element as
@@ -197,27 +199,51 @@ def _fit_libs_columnar(pairs, cfg: CallConfig) -> list[LibraryModel]:
         keep_fb = ~hanging & (insert > 0)
         by_lib = _groups_first_seen(pairs.lib_id[:n][keep_fb], insert[keep_fb])
     listed = {lib_id: _inserts_as_list(inserts) for lib_id, inserts in by_lib.items()}
-    return _libraries_from_inserts(listed, cfg)
+    return _libraries_from_inserts(listed, cfg, mapstats)
 
 
-def _libraries_from_inserts(by_lib: dict[int, list[int]], cfg: CallConfig) -> list[LibraryModel]:
+def _pool_mapstats(mapstats: dict | None) -> dict[tuple[int, int], int]:
+    """Sum class counts the same way ``pool_inserts`` sums insert lists.
+
+    Each library may be tuple keys, class-index keys, or a length-5 sequence.
+    ``model_from_mapstats`` only reads the tuple form.
+    """
+    from arcsv2.engine.mapstats import as_tuple_counts
+
+    pooled: dict[tuple[int, int], int] = {}
+    if not mapstats:
+        return pooled
+    for counts in mapstats.values():
+        for key, value in as_tuple_counts(counts).items():
+            pooled[key] = pooled.get(key, 0) + int(value)
+    return pooled
+
+
+def _libraries_from_inserts(
+    by_lib: dict[int, list[int]],
+    cfg: CallConfig,
+    mapstats: dict | None = None,
+) -> list[LibraryModel]:
     if cfg.pool_libraries:
         inserts = pool_inserts(list(by_lib.values()))
         return [
             fit_library(
                 inserts,
                 name="pooled",
+                mapstats=_pool_mapstats(mapstats),
                 log_c=cfg.discordance_log_c,
                 robustness=cfg.robustness_parameter,
             )
         ]
     libs = []
+    per_lib = mapstats or {}
     for lib_id, inserts in sorted(by_lib.items()):
         libs.append(
             fit_library(
                 inserts,
                 name=f"lib{lib_id}",
                 lib_id=lib_id,
+                mapstats=per_lib.get(lib_id),
                 log_c=cfg.discordance_log_c,
                 robustness=cfg.robustness_parameter,
             )
@@ -228,11 +254,12 @@ def _libraries_from_inserts(by_lib: dict[int, list[int]], cfg: CallConfig) -> li
 def _fit_libs(
     pairs: list[PairRecord] | Sequence,
     cfg: CallConfig,
+    mapstats: dict | None = None,
 ) -> list[LibraryModel]:
     from arcsv2.engine.pairs import Pairs
 
     if isinstance(pairs, Pairs):
-        return _fit_libs_columnar(pairs, cfg)
+        return _fit_libs_columnar(pairs, cfg, mapstats)
     by_lib: dict[int, list[int]] = {}
     for pair in pairs:
         if pair.hanging:
@@ -258,7 +285,7 @@ def _fit_libs(
         for pair in pairs:
             if not pair.hanging and pair.insert > 0:
                 by_lib.setdefault(pair.lib_id, []).append(pair.insert)
-    return _libraries_from_inserts(by_lib, cfg)
+    return _libraries_from_inserts(by_lib, cfg, mapstats)
 
 
 def discover_breakpoints(
@@ -456,23 +483,40 @@ def _pair_supported(
     return True
 
 
-def _add_hanging(graph: Graph, pair: PairRecord, blocks: list[Block], lib: LibraryModel, cfg: CallConfig) -> None:
-    """Store a mate-unmapped read on its block edge. Support stays 0.
+def _add_hanging(
+    graph: Graph,
+    pair: PairRecord,
+    blocks: list[Block],
+    lib: LibraryModel,
+    cfg: CallConfig,
+    hits: list[SplitHit],
+    used_splits: set[int],
+    support_edges: set[tuple[int, int]],
+) -> bool:
+    """Store a hanging read on the block of ``r[0]`` and support its internal joins.
 
-    orig:add_hanging_pair. The edge is not a path adjacency.
+    orig:add_hanging_pair. The read stays on ``(v, v+1)`` of the anchored
+    vertex with support 0 for that read. When the blocked alignment spans
+    more than one block, ``adj1`` is ``block_seq_to_path`` and each internal
+    join gets ``add_support``. Splits on the anchored read use the same
+    resolution as a paired end.
     """
     if pair.mapq1 < cfg.min_mapq:
-        return
-    block_idx = find_block(blocks, pair.start1)
-    if block_idx is None:
-        return
-    anchor = in_node(block_idx)
+        return False
+    resolved = _resolve_end(
+        pair.start1, pair.end1, pair.reverse1, hits, blocks, cfg, used_splits
+    )
+    if resolved is None:
+        return False
+    verts, offset, adj, _from_split = resolved
+    anchor_v = verts[0]
+    anchor = anchor_v if anchor_v % 2 == 0 else anchor_v - 1
     graph.add_edge(
         anchor,
         anchor + 1,
         support=0,
         read=EdgeRead(
-            offset=_read_offset(pair.start1, pair.end1, pair.reverse1, blocks[block_idx]),
+            offset=offset,
             lib_id=0 if cfg.pool_libraries else pair.lib_id,
             pmapped=lib.pmapped,
             hanging=True,
@@ -480,8 +524,14 @@ def _add_hanging(graph: Graph, pair: PairRecord, blocks: list[Block], lib: Libra
             kind="pe",
             distant=pair.distant,
             mate_len=pair.mate_len,
+            orientation=0 if pair.reverse1 else 1,
+            adj1=adj,
         ),
     )
+    for u, v in _within_read_path_edges(verts):
+        graph.add_edge(u, v, support=1)
+        support_edges.add((min(u, v), max(u, v)))
+    return adj is not None
 
 
 def _split_agrees(is_first: bool, reverse: bool, start: int, end: int, block: Block, leeway: int) -> bool:
@@ -798,6 +848,8 @@ def build_graph(
             continue
         splits_by_q.setdefault(hit.qname_hash, []).append(hit)
     used_splits: set[int] = set()
+    support_edges: set[tuple[int, int]] = set()
+    n_hanging_adj = 0
     n_pairs = len(pairs)
     if progress is not None:
         progress.stage("build_graph", f"{n_pairs:,} pairs × {len(blocks):,} blocks")
@@ -806,7 +858,9 @@ def build_graph(
         if progress is not None and i > 0 and i % report_every == 0:
             progress.stage("build_graph", f"{i:,}/{n_pairs:,} pairs")
         if pair.hanging:
-            _add_hanging(graph, pair, blocks, lib, cfg)
+            hits = splits_by_q.get(pair.qname_hash, [])
+            if _add_hanging(graph, pair, blocks, lib, cfg, hits, used_splits, support_edges):
+                n_hanging_adj += 1
             continue
         if pair.mapq1 < cfg.min_mapq or pair.mapq2 < cfg.min_mapq:
             continue
@@ -933,6 +987,8 @@ def build_graph(
             in_likelihood=id(hit) not in used_splits,
         )
     graph.prune(cfg.min_edge_support, cfg.max_edge_span)
+    graph.hanging_adj_reads = n_hanging_adj  # type: ignore[attr-defined]
+    graph.hanging_support_edges = len(support_edges)  # type: ignore[attr-defined]
     if progress is not None:
         progress.stage("build_graph done", f"{len(graph.edges):,} edges")
     return graph
@@ -1768,19 +1824,16 @@ def _reads_touching_sorted(
         edges = sorted_edges
     index = []
     for edge in edges:
-        if by_block is None:
-            if edge.u // 2 > last_inclusive and edge.v // 2 > last_inclusive:
-                continue
-            if edge.u // 2 < first and edge.v // 2 < first:
-                continue
-        if edge.u // 2 >= len(graph.blocks) or edge.v // 2 >= len(graph.blocks):
+        bu = edge.u // 2
+        bv = edge.v // 2
+        # orig:get_edges_in_range scores an edge only when both vertices lie in
+        # the block window. An edge that merely touches the window stays out,
+        # so those reads do not add to the insertion normalizer's n.
+        if bu < first or bv < first or bu > last_inclusive or bv > last_inclusive:
             continue
-        if graph.blocks[edge.u // 2].is_insertion or graph.blocks[edge.v // 2].is_insertion:
+        if bu >= len(graph.blocks) or bv >= len(graph.blocks):
             continue
-        # Keep only edges that touch the window (same filter as the linear scan).
-        if edge.u // 2 > last_inclusive and edge.v // 2 > last_inclusive:
-            continue
-        if edge.u // 2 < first and edge.v // 2 < first:
+        if graph.blocks[bu].is_insertion or graph.blocks[bv].is_insertion:
             continue
         index.extend((edge, i) for i in _likelihood_read_indices(edge))
     return index
@@ -1870,6 +1923,7 @@ def _remap_edge_read(read: EdgeRead, lo: int, cache: dict[int, int] | None = Non
         adj1=_remap_adj(read.adj1, lo, cache),
         adj2=_remap_adj(read.adj2, lo, cache),
         in_likelihood=read.in_likelihood,
+        orientation=read.orientation,
     )
 
 
@@ -2269,12 +2323,63 @@ def place_novel_insertions(
     pi: float,
     cfg: CallConfig,
     progress: Progress | None = None,
+    chrom: str = "",
+    trace_clips=None,
+    tracer=None,
 ) -> list[tuple[int, int]]:
     """Test novel insertions at clip or insertion-pair boundaries.
 
     Sizes and the haploid/heterozygous comparison follow orig:do_inference.
     A winning insertion is appended and linked around the boundary.
+
+    ``tracer`` is set only when ``ARCSV2_TRACE_INS`` is set. Unset, this
+    function does not open files or rescore candidates. ``ARCSV2_TRACE_READS``
+    writes ``reads.tsv`` for three breakpoints and does not change the score.
     """
+    own_trace = False
+    tracing = bool(os.environ.get("ARCSV2_TRACE_INS"))
+    read_dump = None
+    if os.environ.get("ARCSV2_TRACE_READS"):
+        from arcsv2.engine.ins_trace import open_read_dump
+
+        read_dump = open_read_dump(chrom)
+    if not tracing:
+        tracer = None
+    elif tracer is None:
+        from arcsv2.engine.ins_trace import open_trace
+
+        tracer = open_trace(chrom)
+        own_trace = True
+    try:
+        return _place_novel_insertions(
+            graph,
+            breakpoints,
+            libs,
+            pi,
+            cfg,
+            progress,
+            trace_clips,
+            tracer,
+            read_dump,
+        )
+    finally:
+        if own_trace and tracer is not None:
+            tracer.close()
+        if read_dump is not None:
+            read_dump.close()
+
+
+def _place_novel_insertions(
+    graph: Graph,
+    breakpoints: list[Breakpoint],
+    libs: list[LibraryModel],
+    pi: float,
+    cfg: CallConfig,
+    progress: Progress | None,
+    trace_clips,
+    tracer,
+    read_dump=None,
+) -> list[tuple[int, int]]:
     if not libs or not breakpoints:
         return []
     width = int(1.1 * libs[0].q_high) if libs[0].q_high else 1000
@@ -2299,6 +2404,8 @@ def place_novel_insertions(
     sorted_edges = sorted(graph.edges.values(), key=lambda item: item.key())
     by_block = _edges_by_block(graph)
     boundary = _boundary_tables(graph.blocks, n_ref)
+    if tracer is not None:
+        tracer.write_breakpoints(graph, breakpoints, candidates, n_ref, trace_clips)
     workers = cfg.threads if cfg.threads > 1 and len(candidates) > 1 else 1
     if workers == 1:
         report_every = max(1, len(candidates) // 20) if candidates else 1
@@ -2309,6 +2416,35 @@ def place_novel_insertions(
             after, chosen, n_reads, pos = _score_one_insertion(
                 graph, bp, n_ref, width, sizes, libs, pi, sorted_edges, by_block, boundary
             )
+            if tracer is not None:
+                tracer.record_test(
+                    graph,
+                    bp,
+                    after,
+                    chosen,
+                    width,
+                    sizes,
+                    libs,
+                    pi,
+                    sorted_edges,
+                    by_block,
+                    n_ref,
+                    boundary,
+                )
+            if read_dump is not None:
+                read_dump.consider(
+                    graph,
+                    bp,
+                    after,
+                    pos,
+                    n_ref,
+                    width,
+                    libs,
+                    pi,
+                    sorted_edges,
+                    by_block,
+                    boundary,
+                )
             _log_slow_insertion(progress, pos, n_reads, sizes, time.perf_counter() - started)
             if after is None or chosen <= 0:
                 continue
@@ -2329,7 +2465,36 @@ def place_novel_insertions(
             progress,
             boundary,
         )
-        for after, chosen, n_reads, pos, elapsed in scored:
+        for bp, (after, chosen, n_reads, pos, elapsed) in zip(candidates, scored):
+            if tracer is not None:
+                tracer.record_test(
+                    graph,
+                    bp,
+                    after,
+                    chosen,
+                    width,
+                    sizes,
+                    libs,
+                    pi,
+                    sorted_edges,
+                    by_block,
+                    n_ref,
+                    boundary,
+                )
+            if read_dump is not None:
+                read_dump.consider(
+                    graph,
+                    bp,
+                    after,
+                    pos,
+                    n_ref,
+                    width,
+                    libs,
+                    pi,
+                    sorted_edges,
+                    by_block,
+                    boundary,
+                )
             _log_slow_insertion(progress, pos, n_reads, sizes, elapsed)
             if after is None or chosen <= 0:
                 continue
@@ -2362,6 +2527,18 @@ def _block_string(tokens: list[tuple[int, int]], blocks: list[Block], start: int
     return "".join(parts)
 
 
+def _class_prob_line(lib: LibraryModel) -> str:
+    """Five pair-class probabilities, order (1,1), (1,0), (0,1), (1,-1), (-1,1)."""
+    probs = list(lib.class_probs)
+    if len(probs) < 5:
+        probs.extend([0.0] * (5 - len(probs)))
+    return (
+        f"library {lib.name} class_probs "
+        f"(1,1)={probs[0]:.6f} (1,0)={probs[1]:.6f} (0,1)={probs[2]:.6f} "
+        f"(1,-1)={probs[3]:.6f} (-1,1)={probs[4]:.6f}"
+    )
+
+
 def call_evidence(
     pairs: list[PairRecord] | Sequence,
     *,
@@ -2375,6 +2552,7 @@ def call_evidence(
     splits: list[SplitHit] | None = None,
     softclips=None,
     progress: Progress | None = None,
+    mapstats: dict | None = None,
 ) -> tuple[list[CallRow], list[str]]:
     """Call SVs from pair records already extracted from one region."""
     cfg = cfg or CallConfig()
@@ -2382,7 +2560,11 @@ def call_evidence(
     t_fit = time.perf_counter()
     if progress is not None:
         progress.stage("fit_libs", f"{len(pairs):,} pairs")
-    libs = libs or _fit_libs(pairs, cfg)
+    libs = libs or _fit_libs(pairs, cfg, mapstats)
+    class_logs = [_class_prob_line(item) for item in libs]
+    if progress is not None:
+        for line in class_logs:
+            progress.log(line)
     lib = libs[0]
     # One π for the sample: median across libraries (orig:compute_pi_robust).
     pi = pi_robust([item.pmf for item in libs], cfg.robustness_parameter)
@@ -2394,6 +2576,7 @@ def call_evidence(
         )
     else:
         logs = []
+    logs = class_logs + logs
     intervals = [(bp.start, bp.end) for bp in breakpoints]
     blocks = create_blocks(intervals, chrom_len, gaps)
     _record_stage(progress, "discover", t_disc)
@@ -2407,6 +2590,10 @@ def call_evidence(
         for name in ("build_graph", "insertions", "genotype"):
             if progress is not None:
                 progress.timings.setdefault(name, 0.0)
+        if os.environ.get("ARCSV2_TRACE_INS"):
+            from arcsv2.engine.ins_trace import take_clusters
+
+            take_clusters()
         return [], logs
     t_graph = time.perf_counter()
     # R2: rust block prep + build_graph when engine=rust. Missing native is an
@@ -2450,6 +2637,18 @@ def call_evidence(
 
     del pairs
     splits = None
+    tracer = None
+    trace_clips = None
+    if os.environ.get("ARCSV2_TRACE_INS"):
+        from arcsv2.engine.ins_trace import open_trace
+
+        tracer = open_trace(chrom)
+        trace_clips = softclips
+    n_adj = int(getattr(graph, "hanging_adj_reads", 0))
+    n_sup = int(getattr(graph, "hanging_support_edges", 0))
+    logs.append(
+        f"hanging adjacency: {n_adj} reads span blocks, {n_sup} edges gained support"
+    )
     softclips = None
     gc.collect()
     try:
@@ -2462,7 +2661,17 @@ def call_evidence(
     t_ins = time.perf_counter()
     if progress is not None:
         progress.stage("insertions", "test novel insertion sites")
-    inserted = place_novel_insertions(graph, breakpoints, libs, pi, cfg, progress=progress)
+    inserted = place_novel_insertions(
+        graph,
+        breakpoints,
+        libs,
+        pi,
+        cfg,
+        progress=progress,
+        chrom=chrom,
+        trace_clips=trace_clips,
+        tracer=tracer,
+    )
     gc.collect()
     try:
         import ctypes
@@ -2567,6 +2776,10 @@ def call_evidence(
         if row is not None:
             rows.append(row)
     rows.sort(key=lambda r: (r.values["chrom"], int(r.values["minbp"]), r.values["rearrangement"]))
+    if os.environ.get("ARCSV2_TRACE_INS") and tracer is not None:
+        tracer.write_loci(graph, merged, pending, evaluated, inserted)
+        tracer.close()
+        tracer = None
     if progress is not None:
         progress.stage("genotype done", f"{len(rows)} calls")
     _record_stage(progress, "genotype", t_geno)

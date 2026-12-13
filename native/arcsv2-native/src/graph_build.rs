@@ -4,6 +4,8 @@
 //! used_splits claims stay serial in pair order. Support counts and edge
 //! insertion order match Python dict / list append order.
 
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 use rayon::prelude::*;
 
@@ -102,6 +104,9 @@ struct EdgeReadRec {
     mate_len: i32,
     adj1: Option<Vec<i32>>,
     adj2: Option<Vec<i32>>,
+    /// 1 anchors at the out-vertex, 0 at the in-vertex. Hanging reads use
+    /// `rev1` (positive offset → 0). Other reads stay 1.
+    orientation: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +132,7 @@ pub struct GraphColumns {
     pub read_kind: Vec<u8>,
     pub read_flags: Vec<u8>,
     pub read_mate_len: Vec<i32>,
+    pub read_orientation: Vec<u8>,
     pub read_adj1_ptr: Vec<i32>, // per-read; -1 = None; else index into adj_flat
     pub read_adj1_len: Vec<i32>,
     pub read_adj2_ptr: Vec<i32>,
@@ -135,6 +141,10 @@ pub struct GraphColumns {
     /// Updated clip_pos / clip_reads after block prep (same length as input blocks).
     pub block_clip_pos: Vec<i64>,
     pub block_clip_reads: Vec<i32>,
+    /// Hanging reads whose anchored alignment spans more than one block.
+    pub hanging_adj_reads: i32,
+    /// Distinct edges that received within-read support from those alignments.
+    pub hanging_support_edges: i32,
 }
 
 fn in_node(block: i32) -> i32 {
@@ -694,44 +704,64 @@ fn add_hanging(
     i: usize,
     blocks: &[BlockIn],
     cfg: &GraphConfig,
+    resolved: &ResolvedEnd,
+    hanging_adj: &mut i32,
+    support_edges: &mut HashSet<(i32, i32)>,
 ) {
     if pairs.mapq1[i] < cfg.min_mapq {
         return;
     }
-    let Some(block_idx) = find_block(blocks, pairs.start1[i]) else {
-        return;
-    };
     let rev1 = pairs.flags[i] & FLAG_REVERSE1 != 0;
     let distant = pairs.flags[i] & FLAG_DISTANT != 0;
-    let anchor = in_node(block_idx as i32);
+    let (verts, offset, adj) = if let Some((verts, offset, adj, _)) = resolved {
+        (verts.clone(), *offset, adj.clone())
+    } else {
+        let Some((verts, offset)) = end_vertices(blocks, pairs.start1[i], pairs.end1[i], rev1) else {
+            return;
+        };
+        let adj = adj_of(&verts);
+        (verts, offset, adj)
+    };
+    if verts.is_empty() {
+        return;
+    }
+    let anchor_v = verts[0];
+    let anchor = if anchor_v % 2 == 0 {
+        anchor_v
+    } else {
+        anchor_v - 1
+    };
     let lib_id = if cfg.pool_libraries {
         0
     } else {
         pairs.lib_id[i]
     };
+    if adj.is_some() {
+        *hanging_adj += 1;
+    }
     add_edge(
         edges,
         anchor,
         anchor + 1,
         0,
         Some(EdgeReadRec {
-            offset: read_offset(
-                pairs.start1[i],
-                pairs.end1[i],
-                rev1,
-                &blocks[block_idx],
-            ),
+            offset,
             lib_id,
             pmapped: cfg.pmapped,
             mapq: pairs.mapq1[i],
             kind: KIND_PE,
             er_flags: er_flags(true, false, distant, false, true),
             mate_len: pairs.mate_len[i],
-            adj1: None,
+            adj1: adj,
             adj2: None,
+            orientation: if rev1 { 0 } else { 1 },
         }),
         false,
     );
+    for (u, v) in within_read_path_edges(&verts) {
+        add_edge(edges, u, v, 1, None, false);
+        support_edges.insert((u.min(v), u.max(v)));
+    }
 }
 
 fn split_agrees(
@@ -843,6 +873,7 @@ fn add_split(
                 mate_len: 0,
                 adj1: None,
                 adj2: None,
+                orientation: 1,
             }),
             false,
         );
@@ -884,6 +915,7 @@ fn add_within_read_pe_support(
                 mate_len: 0,
                 adj1: None,
                 adj2: None,
+                orientation: 1,
             }),
             false,
         );
@@ -971,6 +1003,29 @@ fn claim_used_splits(
     for i in 0..n {
         let flags = pairs.flags[i];
         if flags & FLAG_HANGING != 0 {
+            if pairs.mapq1[i] < cfg.min_mapq {
+                continue;
+            }
+            let qh = pairs.qname_hash[i];
+            let hits = match splits_by_q.get(&qh) {
+                Some(h) => h.as_slice(),
+                None => &[],
+            };
+            let rev1 = flags & FLAG_REVERSE1 != 0;
+            let matched: Vec<usize> = hits
+                .iter()
+                .copied()
+                .filter(|&si| {
+                    splits[si].primary_start == pairs.start1[i] && splits[si].primary_reverse == rev1
+                })
+                .collect();
+            if matched.len() == 1 {
+                let si = matched[0];
+                if split_path(&splits[si], blocks, cfg.split_read_leeway).is_some() {
+                    used[si] = true;
+                    claims[i] = (si as i32, -1);
+                }
+            }
             continue;
         }
         if pairs.mapq1[i] < cfg.min_mapq || pairs.mapq2[i] < cfg.min_mapq {
@@ -1034,10 +1089,21 @@ fn process_pair_edges(
     blocks: &[BlockIn],
     cfg: &GraphConfig,
     edges: &mut IndexMap<(i32, i32), EdgeRec>,
+    hanging_adj: &mut i32,
+    support_edges: &mut HashSet<(i32, i32)>,
 ) {
     let flags = pairs.flags[i];
     if flags & FLAG_HANGING != 0 {
-        add_hanging(edges, pairs, i, blocks, cfg);
+        add_hanging(
+            edges,
+            pairs,
+            i,
+            blocks,
+            cfg,
+            left,
+            hanging_adj,
+            support_edges,
+        );
         return;
     }
     if pairs.mapq1[i] < cfg.min_mapq || pairs.mapq2[i] < cfg.min_mapq {
@@ -1130,6 +1196,7 @@ fn process_pair_edges(
             mate_len: 0,
             adj1: adj_lo,
             adj2: adj_hi,
+            orientation: 1,
         }),
         false,
     );
@@ -1173,6 +1240,7 @@ fn process_pair_edges(
                         mate_len: 0,
                         adj1: None,
                         adj2: None,
+                        orientation: 1,
                     }),
                     false,
                 );
@@ -1191,6 +1259,8 @@ fn edges_to_columns(
     edges: IndexMap<(i32, i32), EdgeRec>,
     block_clip_pos: Vec<i64>,
     block_clip_reads: Vec<i32>,
+    hanging_adj_reads: i32,
+    hanging_support_edges: i32,
 ) -> GraphColumns {
     let n_edges = edges.len();
     let mut edge_u = Vec::with_capacity(n_edges);
@@ -1206,6 +1276,7 @@ fn edges_to_columns(
     let mut read_kind = Vec::new();
     let mut read_flags = Vec::new();
     let mut read_mate_len = Vec::new();
+    let mut read_orientation = Vec::new();
     let mut read_adj1_ptr = Vec::new();
     let mut read_adj1_len = Vec::new();
     let mut read_adj2_ptr = Vec::new();
@@ -1225,6 +1296,7 @@ fn edges_to_columns(
             read_kind.push(r.kind);
             read_flags.push(r.er_flags);
             read_mate_len.push(r.mate_len);
+            read_orientation.push(r.orientation);
             match r.adj1 {
                 Some(a) if !a.is_empty() => {
                     read_adj1_ptr.push(adj_flat.len() as i32);
@@ -1264,6 +1336,7 @@ fn edges_to_columns(
         read_kind,
         read_flags,
         read_mate_len,
+        read_orientation,
         read_adj1_ptr,
         read_adj1_len,
         read_adj2_ptr,
@@ -1271,6 +1344,8 @@ fn edges_to_columns(
         adj_flat,
         block_clip_pos,
         block_clip_reads,
+        hanging_adj_reads,
+        hanging_support_edges,
     }
 }
 
@@ -1370,6 +1445,8 @@ pub fn build_graph_columns(
     let block_clip_reads: Vec<i32> = blocks.iter().map(|b| b.clip_reads).collect();
 
     let mut edges: IndexMap<(i32, i32), EdgeRec> = IndexMap::new();
+    let mut hanging_adj: i32 = 0;
+    let mut support_edges: HashSet<(i32, i32)> = HashSet::new();
     add_reference_edges(&mut edges, &blocks, cfg.min_edge_support);
 
     let mut splits_by_q: IndexMap<i64, Vec<usize>> = IndexMap::new();
@@ -1397,10 +1474,24 @@ pub fn build_graph_columns(
             .into_par_iter()
             .map(|i| {
                 let flags = pairs.flags[i];
-                if flags & FLAG_HANGING != 0
-                    || pairs.mapq1[i] < cfg.min_mapq
-                    || pairs.mapq2[i] < cfg.min_mapq
-                {
+                if flags & FLAG_HANGING != 0 {
+                    if pairs.mapq1[i] < cfg.min_mapq {
+                        return (None, None);
+                    }
+                    let (lc, _) = claims[i];
+                    let rev1 = flags & FLAG_REVERSE1 != 0;
+                    let left = resolve_end_with_split(
+                        pairs.start1[i],
+                        pairs.end1[i],
+                        rev1,
+                        lc,
+                        splits,
+                        &blocks,
+                        cfg,
+                    );
+                    return (left, None);
+                }
+                if pairs.mapq1[i] < cfg.min_mapq || pairs.mapq2[i] < cfg.min_mapq {
                     return (None, None);
                 }
                 let (lc, rc) = claims[i];
@@ -1429,7 +1520,17 @@ pub fn build_graph_columns(
             .collect();
         for (offset, (left, right)) in resolved.into_iter().enumerate() {
             let i = chunk_start + offset;
-            process_pair_edges(&pairs, i, &left, &right, &blocks, cfg, &mut edges);
+            process_pair_edges(
+                &pairs,
+                i,
+                &left,
+                &right,
+                &blocks,
+                cfg,
+                &mut edges,
+                &mut hanging_adj,
+                &mut support_edges,
+            );
         }
         chunk_start = chunk_end;
     }
@@ -1445,5 +1546,11 @@ pub fn build_graph_columns(
         cfg.max_edge_span,
     );
 
-    edges_to_columns(edges, block_clip_pos, block_clip_reads)
+    edges_to_columns(
+        edges,
+        block_clip_pos,
+        block_clip_reads,
+        hanging_adj,
+        support_edges.len() as i32,
+    )
 }

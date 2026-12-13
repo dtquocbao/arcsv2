@@ -144,9 +144,21 @@ def softclips_from_alignment(
     return clips
 
 
+def _stash_trace_clusters(clusters) -> None:
+    """Remember clusters only when an insertion trace is on. Unset, this returns."""
+    import os
+
+    if not os.environ.get("ARCSV2_TRACE_INS"):
+        return
+    from arcsv2.engine.ins_trace import remember_clusters
+
+    remember_clusters(clusters)
+
+
 def clip_breakpoints(clips: list[Softclip], cfg: CallConfig) -> list[Breakpoint]:
     """Clusters at or above ``min_softclip_support``, then microhomology merge."""
     clusters = cluster_softclips(clips, cfg.softclip_merge_distance)
+    _stash_trace_clusters(clusters)
     clusters = [c for c in clusters if c.n_reads >= cfg.min_softclip_support]
     pieces: list[Breakpoint] = []
     for start, end, n_left, n_right in merge_microhomology(clusters, cfg.microhomology_distance):
@@ -178,6 +190,7 @@ def clip_breakpoints_from_columns(
     clusters = cluster_softclips_columns(
         pos, side, mapq, aligned_start, aligned_end, cfg.softclip_merge_distance
     )
+    _stash_trace_clusters(clusters)
     clusters = [c for c in clusters if c.n_reads >= cfg.min_softclip_support]
     pieces: list[Breakpoint] = []
     for start, end, n_left, n_right in merge_microhomology(clusters, cfg.microhomology_distance):

@@ -77,6 +77,11 @@ fn load_result_to_py(py: Python<'_>, mut result: LoadResult) -> PyResult<PyObjec
     out.set_item("n_aln", result.n_aln)?;
     out.set_item("n_insert_stat", result.n_insert_stat)?;
     out.set_item("peak_pending", result.peak_pending)?;
+    let mapstats = PyDict::new_bound(py);
+    for (lib, counts) in result.mapstats {
+        mapstats.set_item(lib, counts.to_vec())?;
+    }
+    out.set_item("mapstats", mapstats)?;
 
     // Takes were already turned into clip/split columns. Drop the strings
     // instead of building a Python object per read.
@@ -536,6 +541,10 @@ fn build_graph(
     out.set_item("read_kind", PyArray1::from_vec_bound(py, cols.read_kind))?;
     out.set_item("read_flags", PyArray1::from_vec_bound(py, cols.read_flags))?;
     out.set_item("read_mate_len", PyArray1::from_vec_bound(py, cols.read_mate_len))?;
+    out.set_item(
+        "read_orientation",
+        PyArray1::from_vec_bound(py, cols.read_orientation),
+    )?;
     out.set_item("read_adj1_ptr", PyArray1::from_vec_bound(py, cols.read_adj1_ptr))?;
     out.set_item("read_adj1_len", PyArray1::from_vec_bound(py, cols.read_adj1_len))?;
     out.set_item("read_adj2_ptr", PyArray1::from_vec_bound(py, cols.read_adj2_ptr))?;
@@ -549,6 +558,8 @@ fn build_graph(
         "block_clip_reads",
         PyArray1::from_vec_bound(py, cols.block_clip_reads),
     )?;
+    out.set_item("hanging_adj_reads", cols.hanging_adj_reads)?;
+    out.set_item("hanging_support_edges", cols.hanging_support_edges)?;
     // Export flag constants for Python rebuild.
     out.set_item("KIND_PE", KIND_PE)?;
     out.set_item("KIND_SPLIT", KIND_SPLIT)?;

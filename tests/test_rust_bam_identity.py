@@ -62,10 +62,10 @@ def test_rust_python_pairs_identity_chr20_window(rust_threads: int):
     cfg_py = CallConfig(engine="python", columnar_pairs=True, threads=1)
     cfg_rs = CallConfig(engine="rust", columnar_pairs=True, threads=rust_threads)
 
-    pairs_py, extras_py, splits_py, c1, e1, clips_py = load_region(
+    pairs_py, extras_py, splits_py, c1, e1, clips_py, stats_py = load_region(
         bam, chrom, cfg_py, start, end
     )
-    pairs_rs, extras_rs, splits_rs, c2, e2, clips_rs = load_region(
+    pairs_rs, extras_rs, splits_rs, c2, e2, clips_rs, stats_rs = load_region(
         bam, chrom, cfg_rs, start, end
     )
     assert isinstance(pairs_py, Pairs)
@@ -77,6 +77,7 @@ def test_rust_python_pairs_identity_chr20_window(rust_threads: int):
     )
     assert len(splits_py) == len(splits_rs)
     assert len(clips_py) == len(clips_rs)
+    assert stats_py == stats_rs
     assert len(extras_py) == len(extras_rs)
 
 
@@ -99,7 +100,65 @@ def test_rust_python_pairs_identity_chr20_full_optional():
     bam = "/data/work/HG01884/chr20.bam"
     cfg_py = CallConfig(engine="python", columnar_pairs=True, threads=1)
     cfg_rs = CallConfig(engine="rust", columnar_pairs=True, threads=8)
-    pairs_py, _, _, _, _, _ = load_region(bam, "chr20", cfg_py)
-    pairs_rs, _, _, _, _, _ = load_region(bam, "chr20", cfg_rs)
+    pairs_py, _, _, _, _, _, stats_py = load_region(bam, "chr20", cfg_py)
+    pairs_rs, _, _, _, _, _, stats_rs = load_region(bam, "chr20", cfg_rs)
     diffs = _arrays_equal(pairs_py, pairs_rs)
     assert not diffs, "Full chr20 Pairs mismatch:\n  " + "\n  ".join(diffs)
+    assert stats_py == stats_rs
+
+
+def _small_identity_bam(tmp_path: Path, pysam) -> Path:
+    """Indexed BAM with a concordant pair and leftover mates. No external file."""
+    seq = "A" * 100
+    qual = "I" * 100
+    header = "\n".join(
+        [
+            "@HD\tVN:1.6\tSO:coordinate",
+            "@SQ\tSN:chr1\tLN:10000000",
+            "@SQ\tSN:chr2\tLN:10000000",
+        ]
+    )
+    rows = [
+        f"c\t99\tchr1\t1000\t60\t100M\t=\t1300\t400\t{seq}\t{qual}",
+        f"c\t147\tchr1\t1300\t60\t100M\t=\t1000\t-400\t{seq}\t{qual}",
+        f"x\t65\tchr1\t2000\t60\t100M\tchr2\t5000\t0\t{seq}\t{qual}",
+        f"u\t73\tchr1\t3000\t60\t100M\t*\t0\t0\t{seq}\t{qual}",
+        f"d\t65\tchr1\t4000\t60\t100M\t=\t3004000\t0\t{seq}\t{qual}",
+        f"n\t65\tchr1\t5000\t60\t100M\t=\t5500\t0\t{seq}\t{qual}",
+    ]
+    sam_path = tmp_path / "small.sam"
+    bam_path = tmp_path / "small.bam"
+    sam_path.write_text(header + "\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    with pysam.AlignmentFile(str(sam_path), "r") as sam, pysam.AlignmentFile(
+        str(bam_path), "wb", header=sam.header
+    ) as bam:
+        for record in sam:
+            bam.write(record)
+    pysam.index(str(bam_path))
+    return bam_path
+
+
+@pytest.mark.parametrize("rust_threads", [1, 8])
+def test_rust_python_pairs_identity_small_bam(tmp_path, rust_threads):
+    """Rust and Python loaders on a generated BAM. Skips only if a loader is missing."""
+    pytest.importorskip("arcsv2_native")
+    pysam = pytest.importorskip("pysam")
+    from arcsv2 import native as native_mod
+
+    if not native_mod.rust_available():
+        pytest.skip("rust engine not available")
+
+    bam = _small_identity_bam(tmp_path, pysam)
+    cfg_py = CallConfig(engine="python", columnar_pairs=True, threads=1)
+    cfg_rs = CallConfig(engine="rust", columnar_pairs=True, threads=rust_threads)
+    pairs_py, _, _, chrom_py, _, _, stats_py = load_region(str(bam), "chr1", cfg_py)
+    pairs_rs, _, _, chrom_rs, _, _, stats_rs = load_region(str(bam), "chr1", cfg_rs)
+    assert chrom_py == chrom_rs == "chr1"
+    diffs = _arrays_equal(pairs_py, pairs_rs)
+    assert not diffs, "Small BAM Pairs mismatch:\n  " + "\n  ".join(diffs)
+    assert stats_py == stats_rs
+    assert len(pairs_py) > 0
+    assert stats_py
+    cross = [row for row in pairs_py if row.start1 == 1999]
+    assert len(cross) == 1 and cross[0].distant and cross[0].hanging
+    assert all(row.start1 != 4999 for row in pairs_py)

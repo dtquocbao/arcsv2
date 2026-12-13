@@ -26,6 +26,7 @@ from arcsv2.engine.evidence import (
     softclips_from_alignment,
     split_breakpoints,
 )
+from arcsv2.engine.mapstats import MapstatSession, counts_from_arrays
 from arcsv2.engine.pairs import Pairs
 from arcsv2.progress import Progress
 
@@ -53,6 +54,9 @@ class SamRead:
     qual: str
     tlen: int
     tags: dict[str, str]
+    # Mate reference and 0-based PNEXT. ``rnext`` is ``*`` when unset; ``=`` is resolved to RNAME.
+    rnext: str = "*"
+    pnext: int = -1
 
 
 def _parse_tags(fields: list[str]) -> dict[str, str]:
@@ -74,6 +78,10 @@ def iter_sam(path: str):
             parts = line.rstrip("\n").split("\t")
             if len(parts) < 11:
                 continue
+            rnext = parts[6]
+            if rnext == "=":
+                rnext = parts[2]
+            pnext_1 = int(parts[7])
             yield SamRead(
                 qname=parts[0],
                 flag=int(parts[1]),
@@ -85,6 +93,8 @@ def iter_sam(path: str):
                 qual=parts[10],
                 tlen=int(parts[8]),
                 tags=_parse_tags(parts[11:]),
+                rnext=rnext,
+                pnext=pnext_1 - 1 if pnext_1 > 0 else -1,
             )
 
 
@@ -122,6 +132,26 @@ def _on_target(read: SamRead, chrom: str | None, start: int | None, end: int | N
     if chrom and read.rname != chrom:
         return False
     return _in_window(read, start, end)
+
+
+def _mate_rname(read: SamRead) -> str:
+    """RNEXT with ``=`` already resolved. ``*`` stays ``*``."""
+    if read.rnext in ("=", ""):
+        return read.rname
+    return read.rnext
+
+
+def _leftover_is_distant(read: SamRead, max_distance: int) -> bool:
+    """orig:block_parser_handle_pair ``is_distant`` for a synthetic mate.
+
+    A missing mate reference (``*``) is another chromosome. A same-chromosome
+    mate is distant only when ``|POS - PNEXT|`` exceeds ``max_pair_distance``.
+    ``PNEXT`` 0 (stored as -1) is not, by itself, distant: ``abs(pos - (-1))``
+    is the original pysam comparison and is almost always inside the cap.
+    """
+    if _mate_rname(read) != read.rname:
+        return True
+    return abs(read.start - read.pnext) > max_distance
 
 
 def _query_len(read: SamRead) -> int:
@@ -229,6 +259,9 @@ def _from_pysam(aln, *, want_qual: bool = False) -> SamRead:
         qual = ""
     unmapped = bool(aln.flag & FLAG_UNMAPPED)
     start = 0 if unmapped or aln.reference_start is None else int(aln.reference_start)
+    rnext = aln.next_reference_name or "*"
+    mate_pos = aln.next_reference_start
+    pnext = -1 if mate_pos is None or int(mate_pos) < 0 else int(mate_pos)
     return SamRead(
         qname=aln.query_name or "",
         flag=int(aln.flag),
@@ -240,6 +273,8 @@ def _from_pysam(aln, *, want_qual: bool = False) -> SamRead:
         qual=qual,
         tlen=int(aln.template_length or 0),
         tags=tags,
+        rnext=rnext,
+        pnext=pnext,
     )
 
 
@@ -347,7 +382,7 @@ def _load_region_rust(
     end: int | None,
     reference: str | None,
     progress: Progress | None,
-) -> tuple[Pairs, list[Breakpoint], list[SplitHit], str, int, list]:
+) -> tuple[Pairs, list[Breakpoint], list[SplitHit], str, int, list, dict]:
     """BAM/CRAM via arcsv2_native; softclip/split discovery stays in evidence.py."""
     from arcsv2 import native as native_mod
 
@@ -490,6 +525,7 @@ def _load_region_rust(
     n_aln = int(raw.get("n_aln", 0))
     n_insert_stat = int(raw.get("n_insert_stat", 0))
     peak_pending = raw.get("peak_pending")
+    mapstats = counts_from_arrays(raw.get("mapstats"))
     del clips
     del raw
     t_part = time.perf_counter()
@@ -522,7 +558,7 @@ def _load_region_rust(
             f"{len(extras)} breakpoints, {len(splits)} splits "
             f"(insert_stats={n_insert_stat:,}, engine=rust{peak_txt})",
         )
-    return pairs, extras, splits, chrom_name, chrom_end, softclip_pos
+    return pairs, extras, splits, chrom_name, chrom_end, softclip_pos, mapstats
 
 
 def load_region(
@@ -533,8 +569,16 @@ def load_region(
     end: int | None = None,
     reference: str | None = None,
     progress: Progress | None = None,
-) -> tuple[list[PairRecord] | Pairs, list[Breakpoint], list[SplitHit], str, int, list]:
-    """Pairs, clip/split breakpoints, split hits, chromosome, and max aligned end.
+) -> tuple[
+    list[PairRecord] | Pairs,
+    list[Breakpoint],
+    list[SplitHit],
+    str,
+    int,
+    list,
+    dict[int, dict[tuple[int, int], int]],
+]:
+    """Pairs, clip/split breakpoints, split hits, chromosome, max aligned end, mapstats.
 
     SAM text is read directly. BAM and CRAM go through pysam and the file index.
     Records are consumed as the file is read. Only the mate that has not yet
@@ -542,8 +586,11 @@ def load_region(
     ``start`` and ``end`` are a 0-based half-open window. A mapped read whose
     mate is unmapped is a hanging pair. A mate on another chromosome, or
     farther than ``max_pair_distance``, is a distant hanging pair
-    (orig:sv_parse_reads.py). Soft clips are skipped on reads that already
-    produced a split (orig:process_softclip).
+    (orig:sv_parse_reads.py). A mapped mate on the same chromosome within
+    ``max_pair_distance`` that was not fetched is skipped: the original returns
+    there ("not hanging, but aln2 was not in fetch range"). The last value is
+    the per-library pair-class counts from process_aggregate_mapstats.
+    Soft clips are skipped on reads that already produced a split (orig:process_softclip).
 
     When ``cfg.columnar_pairs`` is True, pairs are stored as a numpy SoA
     (``Pairs``) instead of a list of ``PairRecord`` objects.
@@ -584,6 +631,7 @@ def load_region(
     # build_graph needs concordant pairs for adjacency support.
     n_insert_stat = 0
     last_report = 0
+    stats = MapstatSession(min_mapq=int(cfg.min_mapq), max_distance=int(cfg.max_pair_distance))
     if progress is not None:
         progress.stage("load_bam", path)
 
@@ -707,22 +755,39 @@ def load_region(
                 f"(insert_stats={n_insert_stat:,}, pos ~{read.start:,})",
             )
             last_report = n_aln
+        stats.note(
+            qname=read.qname,
+            mapq=read.mapq,
+            is_unmapped=bool(read.flag & FLAG_UNMAPPED),
+            rname=read.rname,
+            pos=read.start,
+            mate_unmapped=bool(read.flag & FLAG_MATE_UNMAPPED),
+            mrnm=_mate_rname(read),
+            mpos=read.pnext,
+            lib_id=_lib_id(read.tags),
+        )
         earlier = pending.pop(read.qname, None)
         if earlier is None:
             pending[read.qname] = read
             continue
         emit_joined(earlier, read)
+    mapstats = stats.class_dicts()
     for read in list(pending.values()):
         if not _on_target(read, chrom, start, end):
             continue
         take(read)
-        if not (read.flag & FLAG_MATE_UNMAPPED):
+        if read.flag & FLAG_UNMAPPED:
             continue
+        mate_unmapped = bool(read.flag & FLAG_MATE_UNMAPPED)
+        # Same chromosome and within max_pair_distance: original skips.
+        if not mate_unmapped and not _leftover_is_distant(read, int(cfg.max_pair_distance)):
+            continue
+        mate_pos = 0 if mate_unmapped or read.pnext < 0 else read.pnext
         push_pair(
             start1=read.start,
             end1=read.start + aligned_length(read.cigar),
-            start2=0,
-            end2=0,
+            start2=mate_pos,
+            end2=mate_pos,
             reverse1=bool(read.flag & FLAG_REVERSE),
             reverse2=False,
             mapq1=read.mapq,
@@ -731,6 +796,8 @@ def load_region(
             lib_id=_lib_id(read.tags),
             hanging=True,
             qname_hash=_qhash(read.qname),
+            distant=not mate_unmapped,
+            mate_len=_query_len(read),
         )
     # Free BAM-side mate buffer after pairs are complete.
     pending.clear()
@@ -754,10 +821,10 @@ def load_region(
             f"{len(extras)} breakpoints, {len(splits)} splits "
             f"(insert_stats={n_insert_stat:,})",
         )
-    return pairs_out, extras, splits, chrom_name, chrom_end, softclip_pos
+    return pairs_out, extras, splits, chrom_name, chrom_end, softclip_pos, mapstats
 
 
 def pairs_from_sam(path: str, chrom: str | None = None) -> tuple[list[PairRecord] | Pairs, str, int]:
     """Pair primary alignments by query name. Returns pairs, chrom, max end."""
-    pairs, _extras, _splits, chrom_name, chrom_end, _clips = load_region(path, chrom)
+    pairs, _extras, _splits, chrom_name, chrom_end, _clips, _mapstats = load_region(path, chrom)
     return pairs, chrom_name, chrom_end
