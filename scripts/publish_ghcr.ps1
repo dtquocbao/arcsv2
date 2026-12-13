@@ -2,8 +2,9 @@
 # IMAGE_NAME=arcsv2 (default) pushes VERSION_TAG, latest-dev, and ml0.
 # IMAGE_NAME=arcsv2-caller pushes VERSION_TAG and latest only; SRC_IMAGE defaults
 # to arcsv2-caller:$VERSION_TAG.
-# IMAGE_NAME=arcsv-original pushes VERSION_TAG and latest only; SRC_IMAGE defaults
-# to arcsv-original:$VERSION_TAG.
+# IMAGE_NAME=arcsv-original pushes VERSION_TAG and latest; SRC_IMAGE defaults
+# to arcsv-original:$VERSION_TAG. PUSH_LATEST=0 skips latest (use that for 0.9.6).
+# PUSH_LATEST defaults to 1.
 # Only arcsv2 receives latest-dev and ml0. Any other name is refused.
 # Usage:
 #   $env:GHCR_USER = "dtquocbao"
@@ -44,9 +45,17 @@ if ($ImageName -eq "arcsv2-caller") {
     Write-Host "Reminder: build the caller image with --build-arg ARCSV2_VERSION=`$VERSION_TAG"
     Write-Host "  docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=$VersionTag -t arcsv2-caller:${VersionTag} ."
 } elseif ($ImageName -eq "arcsv-original") {
-    $Tags = @($VersionTag, "latest")
+    $PushLatest = if ($env:PUSH_LATEST) { $env:PUSH_LATEST } else { "1" }
+    if ($PushLatest -eq "0") {
+        $Tags = @($VersionTag)
+        Write-Host "PUSH_LATEST=0: not moving latest."
+    } else {
+        $Tags = @($VersionTag, "latest")
+    }
     Write-Host "Reminder: build the original image from docker/original (no source patches)."
-    Write-Host "  docker build -t arcsv-original:${VersionTag} docker/original"
+    Write-Host "  docker build -t arcsv-original:0.9.7 docker/original"
+    Write-Host "  docker build -f docker/original/Dockerfile.0.9.6 -t arcsv-original:0.9.6 docker/original"
+    Write-Host "  Publish 0.9.6 with PUSH_LATEST=0 so latest stays on 0.9.7."
 } else {
     $Tags = @($VersionTag, "latest-dev", "ml0")
 }

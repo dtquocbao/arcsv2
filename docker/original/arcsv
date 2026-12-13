@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Dispatch for the unmodified console script at /opt/arcsv/.venv/bin/arcsv.
+# Dispatch for the unmodified console script.
 # Upstream defines --version only on the call subcommand. This does not edit
 # that source: a bare `arcsv --version` is forwarded to `arcsv call --version`.
+# ARCSV_REAL is the 0.9.7 venv script unless the image points it at another
+# install (0.9.6 uses its micromamba env).
 set -euo pipefail
 
-real=/opt/arcsv/.venv/bin/arcsv
+real=${ARCSV_REAL:-/opt/arcsv/.venv/bin/arcsv}
 
 if [[ $# -eq 1 && ( "$1" == "--version" || "$1" == "-V" ) ]]; then
     exec "$real" call --version

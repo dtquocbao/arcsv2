@@ -52,6 +52,7 @@ RUN sed -i 's/\r$//' /usr/local/bin/arcsv /usr/local/bin/arcsv-genome \
     && chmod 755 /usr/local/bin/arcsv /usr/local/bin/arcsv-genome
 
 ENV PATH="/usr/local/bin:/opt/arcsv/.venv/bin:${PATH}" \
+    ARCSV_REAL=/opt/arcsv/.venv/bin/arcsv \
     ARCSV_GAPS_HG38=/opt/arcsv/resources/hg38_gap.bed \
     ARCSV_VERSION=0.9.7 \
     ARCSV_COMMIT=afdd9e52952d8a23c559f6faadab3efe11c9b4eb \
