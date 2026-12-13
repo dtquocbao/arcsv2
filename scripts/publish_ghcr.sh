@@ -16,10 +16,11 @@
 #   ghcr.io/$GHCR_USER/arcsv2-caller:$VERSION_TAG
 #   ghcr.io/$GHCR_USER/arcsv2-caller:latest
 # and defaults SRC_IMAGE to arcsv2-caller:$VERSION_TAG.
-# IMAGE_NAME=arcsv-original pushes only:
+# IMAGE_NAME=arcsv-original pushes:
 #   ghcr.io/$GHCR_USER/arcsv-original:$VERSION_TAG
-#   ghcr.io/$GHCR_USER/arcsv-original:latest
+#   and latest, unless PUSH_LATEST=0 (use that for 0.9.6; latest stays on 0.9.7)
 # and defaults SRC_IMAGE to arcsv-original:$VERSION_TAG.
+# PUSH_LATEST defaults to 1.
 # Only arcsv2 receives latest-dev and ml0. Any other name is refused.
 #
 # After push, make the package public (one-time) so Grace can pull without a token:
@@ -57,9 +58,16 @@ case "$IMAGE_NAME" in
     echo "  docker build -f Dockerfile.caller --build-arg ARCSV2_VERSION=${VERSION_TAG} -t arcsv2-caller:${VERSION_TAG} ." >&2
     ;;
   arcsv-original)
-    TAGS=("$VERSION_TAG" latest)
+    if [[ "${PUSH_LATEST:-1}" == "0" ]]; then
+      TAGS=("$VERSION_TAG")
+      echo "PUSH_LATEST=0: not moving latest." >&2
+    else
+      TAGS=("$VERSION_TAG" latest)
+    fi
     echo "Reminder: build the original image from docker/original (no source patches)." >&2
-    echo "  docker build -t arcsv-original:${VERSION_TAG} docker/original" >&2
+    echo "  docker build -t arcsv-original:0.9.7 docker/original" >&2
+    echo "  docker build -f docker/original/Dockerfile.0.9.6 -t arcsv-original:0.9.6 docker/original" >&2
+    echo "  Publish 0.9.6 with PUSH_LATEST=0 so latest stays on 0.9.7." >&2
     ;;
   arcsv2)
     TAGS=("$VERSION_TAG" latest-dev ml0)

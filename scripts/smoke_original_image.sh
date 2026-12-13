@@ -2,10 +2,12 @@
 # Smoke-check the unmodified original ARC-SV image. Does not push.
 #   docker build -t arcsv-original:0.9.7 docker/original
 #   bash scripts/smoke_original_image.sh
+#   EXPECT_VERSION=0.9.6 bash scripts/smoke_original_image.sh
 export MSYS_NO_PATHCONV=1
 set -euo pipefail
 
-IMAGE="${ORIGINAL_IMAGE:-arcsv-original:0.9.7}"
+EXPECT_VERSION="${EXPECT_VERSION:-0.9.7}"
+IMAGE="${ORIGINAL_IMAGE:-arcsv-original:${EXPECT_VERSION}}"
 
 docker image inspect "$IMAGE" >/dev/null
 echo "=== size ==="
@@ -15,7 +17,7 @@ docker image inspect --format 'uncompressed_bytes {{.Size}}' "$IMAGE"
 echo "=== version ==="
 ver=$(docker run --rm --entrypoint arcsv "$IMAGE" --version)
 printf '%s\n' "$ver"
-printf '%s\n' "$ver" | grep -q 0.9.7
+printf '%s\n' "$ver" | grep -F -q "$EXPECT_VERSION"
 
 echo "=== example ==="
 docker run --rm --entrypoint bash "$IMAGE" -lc '

@@ -1,0 +1,121 @@
+# Unmodified original ARC-SV 0.9.6 (SUwonglab/arcsv, 2018-07-09).
+#
+# The 0.9.6 source uses np.Inf and pysam 0.11 names, so it is installed into
+# a micromamba env pinned to mid-2018 builds. pip install --no-deps keeps
+# setup.py from replacing those pins. samtools lives in a second env: a
+# CRAM 3 slice needs samtools >= 1.17, and that htslib must not be the one
+# old pysam was linked against.
+#
+# Nothing in the cloned tree is patched. arcsv and arcsv-genome are the same
+# files the 0.9.7 image copies; ARCSV_REAL selects this env's console script.
+
+FROM mambaorg/micromamba:2.0.5
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG ARCSV_COMMIT=3f4583b1a922bb535600747d8d7343ab27763c99
+WORKDIR /opt/arcsv
+RUN git init \
+    && git remote add origin https://github.com/SUwonglab/arcsv.git \
+    && git fetch --depth 1 origin ${ARCSV_COMMIT} \
+    && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${ARCSV_COMMIT}" \
+    && rm -rf /opt/arcsv/.git
+
+# pyinter 0.1.9 is the release current in July 2018, but PyPI has no files
+# for it. 0.1.8 (2015-07-13) is the last installable release from before the
+# tag. 0.2.0 is 2019-05-14.
+#
+# pysam 0.11.2.2 is linked to libhts.so.2. htslib >= 1.10 ships libhts.so.3,
+# and an unpinned solve picks that. htslib 1.8 (2018-06-25) is the last 2018
+# release with the old soname.
+# python-igraph 0.7.1.post7 is linked to libicui18n.so.58. An unpinned solve
+# installs ICU 64, so ICU is pinned to 58.
+# numpy 1.14, scipy 1.1, and scikit-learn 0.19 are linked to libgfortran.so.3.
+# conda-forge reused the libgfortran name for a GCC 16 metapackage, so the
+# 2018 library has to be pinned as libgfortran=3.0.0. libgfortran4 stays
+# beside it for anything linked to libgfortran.so.4.
+RUN micromamba create -y -n arcsv \
+        -c conda-forge -c bioconda \
+        python=3.6 \
+        pysam=0.11.2.2 \
+        htslib=1.8 \
+        "icu=58.*" \
+        libgfortran=3.0.0 \
+        "numpy=1.14.*" \
+        "scipy=1.1.*" \
+        "scikit-learn=0.19.*" \
+        "matplotlib=2.2.*" \
+        "python-igraph=0.7.1*" \
+        pip \
+        setuptools \
+    && micromamba run -n arcsv pip install --no-cache-dir 'pyinter==0.1.8' \
+    && micromamba run -n arcsv pip install --no-cache-dir --no-deps /opt/arcsv \
+    && micromamba create -y -n samtools \
+        -c conda-forge -c bioconda \
+        "samtools>=1.17" \
+    && ln -sf /opt/conda/envs/samtools/bin/samtools /usr/local/bin/samtools \
+    && ln -sf /opt/conda/envs/samtools/bin/tabix /usr/local/bin/tabix \
+    && echo "/opt/conda/envs/arcsv/lib" > /etc/ld.so.conf.d/arcsv.conf \
+    && ldconfig \
+    && micromamba clean --all --yes \
+    && find /opt/conda -name '*.a' -delete \
+    && rm -rf /opt/conda/include /opt/conda/share/doc \
+    && find /opt/conda -type d -name '__pycache__' -print0 | xargs -0 -r rm -rf
+
+# ldconfig, not LD_LIBRARY_PATH: the samtools binary's RUNPATH is searched
+# before the cache, so it keeps its own libhts.so.3. LD_LIBRARY_PATH would
+# be searched first and could hand samtools this env's older libcurl.
+RUN set -eu; \
+    micromamba list -n arcsv > /tmp/arcsv-list.txt; \
+    micromamba list -n samtools > /tmp/samtools-list.txt; \
+    { \
+      echo "arcsv 0.9.6 commit ${ARCSV_COMMIT}"; \
+      echo "pyinter: 0.1.8 (0.1.9 has no PyPI files; 0.2.0 is 2019-05-14)"; \
+      echo "htslib pinned to 1.8 so pysam 0.11.2.2 loads libhts.so.2"; \
+      echo "icu pinned to 58 so python-igraph 0.7.1 loads libicui18n.so.58"; \
+      echo "libgfortran pinned to 3.0.0 so numpy 1.14 / scipy 1.1 load libgfortran.so.3"; \
+      cat /tmp/arcsv-list.txt; \
+      echo "--- samtools env ---"; \
+      cat /tmp/samtools-list.txt; \
+    } > /opt/arcsv/ENVIRONMENT.txt; \
+    grep -F '0.11.2.2' /opt/arcsv/ENVIRONMENT.txt; \
+    grep -E 'htslib[[:space:]]+1\.8' /opt/arcsv/ENVIRONMENT.txt; \
+    grep -E 'icu[[:space:]]+58\.' /opt/arcsv/ENVIRONMENT.txt; \
+    grep -E 'libgfortran[[:space:]]+3\.0\.0' /opt/arcsv/ENVIRONMENT.txt
+
+COPY arcsv arcsv-genome /usr/local/bin/
+RUN sed -i 's/\r$//' /usr/local/bin/arcsv /usr/local/bin/arcsv-genome \
+    && chmod 755 /usr/local/bin/arcsv /usr/local/bin/arcsv-genome \
+    && mkdir -p /work /tmp/matplotlib \
+    && chmod 1777 /tmp/matplotlib \
+    && chown -R "$MAMBA_USER:$MAMBA_USER" /opt/arcsv /work
+
+ENV PATH="/usr/local/bin:/opt/conda/envs/arcsv/bin:${PATH}" \
+    ARCSV_REAL=/opt/conda/envs/arcsv/bin/arcsv \
+    ARCSV_GAPS_HG38=/opt/arcsv/resources/hg38_gap.bed \
+    ARCSV_VERSION=0.9.6 \
+    ARCSV_COMMIT=3f4583b1a922bb535600747d8d7343ab27763c99 \
+    MPLBACKEND=Agg \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    MAMBA_SKIP_ACTIVATE=1
+
+LABEL org.opencontainers.image.source="https://github.com/SUwonglab/arcsv" \
+      org.opencontainers.image.revision="3f4583b1a922bb535600747d8d7343ab27763c99" \
+      org.opencontainers.image.version="0.9.6" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.title="arcsv-original"
+
+RUN bash -lc 'set -o pipefail; arcsv --version | grep -F 0.9.6' \
+    && /opt/conda/envs/arcsv/bin/python -c "import arcsv, pysam, igraph, sklearn, numpy; print(pysam.__version__, numpy.__version__)" \
+        | grep -F 0.11.2.2 \
+    && samtools --version \
+    && samtools --version | grep -E 'samtools 1\.(1[7-9]|[2-9][0-9])'
+
+USER $MAMBA_USER
+WORKDIR /work
+ENTRYPOINT ["arcsv"]

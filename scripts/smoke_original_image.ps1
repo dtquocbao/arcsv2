@@ -1,8 +1,10 @@
 # Smoke-check the unmodified original ARC-SV image. Does not push.
 #   docker build -t arcsv-original:0.9.7 docker/original
 #   .\scripts\smoke_original_image.ps1
+#   $env:EXPECT_VERSION = "0.9.6"; .\scripts\smoke_original_image.ps1
 $ErrorActionPreference = "Continue"
-$Image = if ($env:ORIGINAL_IMAGE) { $env:ORIGINAL_IMAGE } else { "arcsv-original:0.9.7" }
+$Expect = if ($env:EXPECT_VERSION) { $env:EXPECT_VERSION } else { "0.9.7" }
+$Image = if ($env:ORIGINAL_IMAGE) { $env:ORIGINAL_IMAGE } else { "arcsv-original:$Expect" }
 
 docker image inspect $Image 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "original image missing: $Image" }
@@ -16,11 +18,11 @@ Write-Host "=== version ==="
 $ver = docker run --rm --entrypoint arcsv $Image --version
 if ($LASTEXITCODE -ne 0) { throw "arcsv --version failed" }
 Write-Host $ver
-if ($ver -notmatch "0.9.7") { throw "version is not 0.9.7: $ver" }
+if ($ver -notmatch [regex]::Escape($Expect)) { throw "version is not ${Expect}: $ver" }
 
 Write-Host "=== example ==="
 docker run --rm --entrypoint bash $Image -lc "set -euo pipefail; rm -rf /tmp/example-out; arcsv call -i /opt/arcsv/example/input.bam -r 20:0-250000 -R /opt/arcsv/example/reference.fa -G /opt/arcsv/example/gaps.bed -o /tmp/example-out; diff -u /opt/arcsv/example/expected_output.tab /tmp/example-out/arcsv_out.tab"
-if ($LASTEXITCODE -ne 0) { throw "upstream example diff failed" }
+if ($LASTEXITCODE -ne 0) { throw "upstream example diff failed for $Expect; output is not that release's expected_output.tab" }
 Write-Host "EXAMPLE OK"
 
 Write-Host "=== arcsv-genome --help ==="

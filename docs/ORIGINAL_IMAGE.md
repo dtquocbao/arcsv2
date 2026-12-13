@@ -1,6 +1,21 @@
 # Original ARC-SV image
 
-`ghcr.io/dtquocbao/arcsv-original:0.9.7` is the unmodified [SUwonglab/arcsv](https://github.com/SUwonglab/arcsv) release **v0.9.7**, commit `afdd9e52952d8a23c559f6faadab3efe11c9b4eb` (2026-10-06). The image installs that tree with its own `uv.lock` (`uv sync --frozen --no-dev`). Nothing in the upstream source is patched.
+Two tags of the unmodified [SUwonglab/arcsv](https://github.com/SUwonglab/arcsv) caller. Nothing in the upstream source is patched. Pick the tag in the pull command.
+
+| Tag | Commit | Released | Stack |
+|:--|:--|:--|:--|
+| `0.9.7` | `afdd9e52952d8a23c559f6faadab3efe11c9b4eb` | 2026-10-06 | Python 3.12 from that commit's `uv.lock` (`uv sync --frozen --no-dev`) |
+| `0.9.6` | `3f4583b1a922bb535600747d8d7343ab27763c99` | 2018-07-09 | Python 3.6.11, pysam 0.11.2.2, numpy 1.14.6, scipy 1.1.0, scikit-learn 0.19.2, matplotlib 2.2.4, python-igraph 0.7.1.post7, pyinter 0.1.8 |
+
+`0.9.6` is 18 commits older than `dd6f795`. It does not have the later fixes for `pmf_kernel_smooth` on newer NumPy, the switch from python-graph to igraph's later API, the removal of the pysam pin, the minimum KDE bandwidth of 1, read-through discordant pairs, or `-t highsplit`. `0.9.7` is that modernised tree, including the fix to `-t vhigh` (still not the default). The full `micromamba list` is in the image at `/opt/arcsv/ENVIRONMENT.txt`. pyinter 0.1.9 was current in July 2018 but PyPI has no files for it; 0.1.8 is the last installable release from before the tag (0.2.0 is May 2019).
+
+Three libraries are pinned past what an unpinned solve would pick, because the 2018 extension modules were linked against older sonames:
+
+- htslib 1.8 (`libhts.so.2`). htslib 1.10 and later is `libhts.so.3`, which pysam 0.11.2.2 cannot load.
+- ICU 58.2 (`libicui18n.so.58`). python-igraph 0.7.1.post7 does not load ICU 64.
+- libgfortran 3.0.0 (`libgfortran.so.3`). numpy 1.14, scipy 1.1, and scikit-learn 0.19 need that soname. conda-forge reused the `libgfortran` name for a GCC 16 metapackage, so the 2018 build is selected by version. `libgfortran4` is installed beside it.
+
+`latest` stays on 0.9.7. Publishing 0.9.6 uses `PUSH_LATEST=0`.
 
 Licence: MIT (upstream `LICENSE`). Citation: Zhou, Arthur, Guo et al., *Cell* 2024, [doi:10.1016/j.cell.2024.09.014](https://doi.org/10.1016/j.cell.2024.09.014).
 
@@ -15,9 +30,10 @@ The only pieces we add sit outside the package:
 
 ```bash
 docker build -t arcsv-original:0.9.7 docker/original
+docker build -f docker/original/Dockerfile.0.9.6 -t arcsv-original:0.9.6 docker/original
 ```
 
-The build clones the pinned commit and fails if `HEAD` is anything else. Python 3.12 and the locked wheels come from that install. `samtools` is the Debian package, used only to turn a CRAM into a per-chromosome BAM. A second conda Python is not installed.
+Each build clones its pinned commit and fails if `HEAD` is anything else. The 0.9.6 image is 1.64 GB (1,643,937,779 bytes); 0.9.7 is 530 MB. 0.9.7 installs Python 3.12 from the lock file; Debian `samtools` is only there to turn a CRAM into a per-chromosome BAM. 0.9.6 installs the 2018 stack with `pip install --no-deps .` and keeps samtools 1.25 (htslib 1.25) in a second micromamba env. That env's libraries are not on `LD_LIBRARY_PATH`; the arcsv env's `lib` is registered with `ldconfig`, and samtools' own RUNPATH is searched first, so a CRAM 3 slice uses htslib 1.25. htslib 1.8 also pulls samtools 1.6 into the arcsv env. `PATH` lists `/usr/local/bin` first, which is the 1.25 binary.
 
 ## One chromosome
 
@@ -89,7 +105,14 @@ Before any call, the wrapper compares the CRAM `@SQ` length of `chr1` (or `1`) w
 
 ## Grace (Slurm)
 
-chr20 took 24 minutes in the October comparison, and each call is single-threaded, so a whole genome is given 8 CPUs, 64 GB, and 24 hours. Grace `medium` allows 1440 minutes. These resources are the acceptance job; replace them with the measured wall time and MaxRSS after HG00733 finishes. Do not reuse the ARC-SV2 caller timing (that run was 44 minutes and 16.5 GB).
+HG00733, whole genome (chr1–22 and chrX), 8 cores on Grace. No chromosome failed. chr21 alone took about 15 minutes.
+
+| | wall | CPU-h | MaxRSS | calls after filter-merge |
+|:--|:--|:--|:--|:--|
+| 0.9.6 | 1 h 59 min | 13.7 | 23.6 GB | 6,488 |
+| 0.9.7 | 1 h 44 min | 12.1 | 24.8 GB | 6,513 |
+
+Request 8 cores, 48 GB, and 4 hours.
 
 ```bash
 singularity pull docker://ghcr.io/dtquocbao/arcsv-original:0.9.7
@@ -100,9 +123,11 @@ singularity pull docker://ghcr.io/dtquocbao/arcsv-original:0.9.7
 #SBATCH --job-name=arcsv-original
 #SBATCH --account=132702112504
 #SBATCH --partition=medium
+#SBATCH -N 1
+#SBATCH -n 1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
-#SBATCH --time=24:00:00
+#SBATCH --mem=48G
+#SBATCH --time=04:00:00
 set -euo pipefail
 cd "$SCRATCH/arcsv2"
 singularity exec --bind "$SCRATCH/arcsv2":/work \
@@ -116,14 +141,14 @@ singularity exec --bind "$SCRATCH/arcsv2":/work \
 
 ## BCM (PBS)
 
-Same resources as the Grace acceptance job: 8 cores, 64 GB, 24 hours. Set the queue name your BCM account uses.
+Same resources as the Grace job: 8 cores, 48 GB, 4 hours. Set the queue name your BCM account uses.
 
 ```bash
 #!/bin/bash
 #PBS -N arcsv-original
 #PBS -l nodes=1:ppn=8
-#PBS -l mem=64gb
-#PBS -l walltime=24:00:00
+#PBS -l mem=48gb
+#PBS -l walltime=04:00:00
 #PBS -j oe
 set -euo pipefail
 cd "$PBS_O_WORKDIR"
@@ -138,11 +163,15 @@ singularity exec --bind "$PBS_O_WORKDIR":/work \
 
 ## Publish
 
-`latest-dev` and `ml0` belong only to `arcsv2`. This image is pushed as the version tag and `latest`:
+`latest-dev` and `ml0` belong only to `arcsv2`. `PUSH_LATEST` defaults to 1, so 0.9.7 is pushed as the version tag and `latest`. 0.9.6 sets `PUSH_LATEST=0` and does not move `latest`.
 
 ```bash
 export IMAGE_NAME=arcsv-original
 export VERSION_TAG=0.9.7
+bash scripts/publish_ghcr.sh
+
+export VERSION_TAG=0.9.6
+export PUSH_LATEST=0
 bash scripts/publish_ghcr.sh
 ```
 
