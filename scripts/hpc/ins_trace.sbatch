@@ -23,7 +23,7 @@
 # no table, the original baseline is not a match, or a compare script fails.
 #
 #   cd $SCRATCH/arcsv2/repo && /usr/bin/sbatch scripts/hpc/ins_trace.sbatch
-#   EXPECT_A2_MISMATCH=1 ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0-rc1.sif \
+#   EXPECT_A2_MISMATCH=1 ARCSV2_SIF=$SCRATCH/arcsv2/sif/arcsv2-caller_1.9.0.sif \
 #     /usr/bin/sbatch --export=ALL scripts/hpc/ins_trace.sbatch
 
 set -euo pipefail
@@ -42,7 +42,7 @@ if [[ ! -f "${REPO}/python/arcsv2/engine/ins_trace.py" ]]; then
   REPO=${SCRATCH}/arcsv2/repo
 fi
 REF=${ARCSV_REF:-${SCRATCH}/arcsv2/ref/GRCh38_full_analysis_set_plus_decoy_hla.fa}
-CALLER_SIF=${ARCSV2_SIF:-${SCRATCH}/arcsv2/sif/arcsv2-caller_1.8.1.sif}
+CALLER_SIF=${ARCSV2_SIF:-${SCRATCH}/arcsv2/sif/arcsv2-caller_1.9.0.sif}
 ORIG_SIF=${ARCSV_ORIGINAL_SIF:-${SCRATCH}/arcsv2/sif/arcsv-original_0.9.7.sif}
 CRAM=${ARCSV_CRAM:-${SCRATCH}/arcsv2/data/samples/HG00733/HG00733.final.cram}
 ORIG_ROOT=${ARCSV_ORIG_BASE:-${SCRATCH}/arcsv2/data/orig_HG00733}

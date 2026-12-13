@@ -482,7 +482,7 @@ def test_original_trace_patch_is_a_runtime_copy():
     assert "ARCSV2_TRACE_READS" in sbatch
     assert "ARCSV_TRACE_READS" in sbatch
     assert "compare_ins_reads.py" in sbatch
-    assert "arcsv2-caller_1.8.1.sif" in sbatch
+    assert "arcsv2-caller_1.9.0.sif" in sbatch
     assert "EXPECT_A2_MISMATCH" in sbatch
     assert "a2_baseline=expected" in sbatch
     assert "rust_available" in sbatch

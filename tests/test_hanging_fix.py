@@ -281,8 +281,7 @@ def test_caller_rc_scripts_build_locally_and_do_not_push():
         assert "docker push" not in text
         assert "--target build" in text
         assert "cargo test" in text
-        assert "arcsv2-caller:1.9.0-rc3" in text
-        assert "arcsv2-caller_1.9.0-rc3.tar" in text
+        assert "arcsv2-caller_1.9.0.tar" in text
         assert "docker save" in text
         assert "tests/test_hanging_fix.py" in text
         assert "tests/test_rust_bam_identity.py" in text
@@ -290,6 +289,8 @@ def test_caller_rc_scripts_build_locally_and_do_not_push():
         assert "test_rust_python_pairs_identity_small_bam" in text
         assert "smoke_caller_image" in text
         assert "bash -s" not in text
+    assert "${CALLER_RC_TAG:-arcsv2-caller:1.9.0}" in sh
+    assert 'else { "arcsv2-caller:1.9.0" }' in ps1
     assert "\r" not in sh
 
 

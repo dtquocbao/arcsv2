@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Local caller release candidate. Does not push.
+# Local caller image. Default tag is the 1.9.0 release. Does not push.
 #   bash scripts/test_caller_rc.sh
+#   CALLER_RC_TAG=arcsv2-caller:1.9.0-rc3 CALLER_RC_VERSION=1.9.0-rc3 bash scripts/test_caller_rc.sh
 set -euo pipefail
 # Git bash rewrites arguments that start with / into Windows paths.
 export MSYS_NO_PATHCONV=1
@@ -8,10 +9,10 @@ export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-TAG="${CALLER_RC_TAG:-arcsv2-caller:1.9.0-rc3}"
+TAG="${CALLER_RC_TAG:-arcsv2-caller:1.9.0}"
 BUILD_TAG="${TAG}-build"
-VERSION="${CALLER_RC_VERSION:-1.9.0-rc3}"
-TAR="${CALLER_RC_TAR:-$ROOT/arcsv2-caller_1.9.0-rc3.tar}"
+VERSION="${CALLER_RC_VERSION:-1.9.0}"
+TAR="${CALLER_RC_TAR:-$ROOT/arcsv2-caller_1.9.0.tar}"
 
 echo "=== build stage ==="
 docker build -f Dockerfile.caller --target build \

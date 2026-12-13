@@ -224,6 +224,22 @@ rule all:
         labels("dataset.tsv"),
         labels("dataset.summary.json"),
 
+
+rule features:
+    """Labeled dataset plus per-chromosome coverage.
+
+    dataset_v1 joins coverage on these tables. Context columns that the
+    labeled rows do not already have are added by scripts/build_ml2_dataset_v1.py.
+    """
+    input:
+        labels("dataset.tsv"),
+        expand(
+            results("{sample}/{chrom}/coverage.tsv"),
+            sample=config["samples"],
+            chrom=config["chroms"],
+        ),
+
+
 rule fetch_region:
     # Default priority. coverage (20) and call (10) run first so a finished
     # region BAM is deleted before another fetch adds one.
