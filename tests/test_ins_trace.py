@@ -495,7 +495,10 @@ def test_original_trace_patch_is_a_runtime_copy():
     assert sbatch.index("compare_ins_trace.py") < sbatch.index("compare_ins_reads.py")
     assert "\r" not in sbatch
     assert "\r" not in script
-    assert script.index("apply --whitespace=nowarn") < script.index("python -m py_compile")
+    assert "command -v python" not in script
+    compile_at = script.index('"${PY}" -m py_compile')
+    assert script.index("apply --whitespace=nowarn") < compile_at
+    assert script.rfind('"${SIF}"', 0, compile_at) > script.index("apply --whitespace=nowarn")
     assert "patched file failed to compile" in script
 
 
