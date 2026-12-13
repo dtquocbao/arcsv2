@@ -1,5 +1,5 @@
 diff --git a/arcsv/breakpoint_merge.py b/arcsv/breakpoint_merge.py
-index 569351a..c106cb1 100644
+index 569351a..c106cb1 100755
 --- a/arcsv/breakpoint_merge.py
 +++ b/arcsv/breakpoint_merge.py
 @@ -127,6 +127,8 @@ def merge_breakpoints(opts, softclips, splits, disc_bp):
@@ -81,7 +81,7 @@ index 569351a..c106cb1 100644
      assert get_closeby_pairs([0], [100], 5) == []
      assert get_closeby_pairs([0, 3, 4], [6, 7], 5) == [(3, 6), (3, 7), (4, 6), (4, 7)]
 diff --git a/arcsv/sv_inference.py b/arcsv/sv_inference.py
-index 04afd2f..3ff6634 100644
+index 04afd2f..fa635e8 100644
 --- a/arcsv/sv_inference.py
 +++ b/arcsv/sv_inference.py
 @@ -49,6 +49,7 @@ def do_inference(
@@ -166,7 +166,7 @@ index 04afd2f..3ff6634 100644
      return do_inference_insertion_time
  
  
-@@ -1500,3 +1533,628 @@ def test_is_adj_satisfied():
+@@ -1500,3 +1533,739 @@ def test_is_adj_satisfied():
      assert is_adj_satisfied(a, [3, 2, 1], 2)
      assert not is_adj_satisfied(a, [2, 1], 2)
      assert not is_adj_satisfied(a, [3, 2, 1], 0)

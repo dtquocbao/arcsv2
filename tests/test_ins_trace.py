@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 from arcsv2.config import CallConfig
@@ -493,3 +495,45 @@ def test_original_trace_patch_is_a_runtime_copy():
     assert sbatch.index("compare_ins_trace.py") < sbatch.index("compare_ins_reads.py")
     assert "\r" not in sbatch
     assert "\r" not in script
+    assert script.index("apply --whitespace=nowarn") < script.index("python -m py_compile")
+    assert "patched file failed to compile" in script
+
+
+# arcsv 0.9.7, tag v0.9.7. Blob ids are git hash-object of the unmodified files.
+_ORIG_PIN = "afdd9e52952d8a23c559f6faadab3efe11c9b4eb"
+_ORIG_BLOBS = {
+    "arcsv/breakpoint_merge.py": "569351a29416752ccde73bfe04e666dd0cc232fa",
+    "arcsv/sv_inference.py": "04afd2f419d1c153cbe345936cda251e4b5f70b8",
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(
+        ["git", "-c", "core.autocrlf=false", "-C", str(repo), *args],
+        text=True,
+    ).strip()
+
+
+def test_trace_patch_applies_to_pinned_original_and_compiles(tmp_path):
+    """git apply of trace.patch on arcsv afdd9e5 must leave both files compilable."""
+    repo = tmp_path / "arcsv"
+    subprocess.run(["git", "init", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/SUwonglab/arcsv.git"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "fetch", "--depth", "1", "origin", _ORIG_PIN],
+        check=True,
+    )
+    _git(repo, "checkout", "FETCH_HEAD")
+    assert _git(repo, "rev-parse", "HEAD") == _ORIG_PIN
+    for rel, digest in _ORIG_BLOBS.items():
+        assert _git(repo, "rev-parse", f"HEAD:{rel}") == digest
+    patch = ROOT / "scripts" / "diagnostics" / "orig_ins_trace" / "trace.patch"
+    subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "-C", str(repo), "apply", "--whitespace=nowarn", str(patch)],
+        check=True,
+    )
+    for rel in _ORIG_BLOBS:
+        subprocess.run([sys.executable, "-m", "py_compile", str(repo / rel)], check=True)

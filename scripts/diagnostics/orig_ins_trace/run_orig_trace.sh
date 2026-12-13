@@ -83,6 +83,33 @@ else
   echo "need git or patch on the host to apply trace.patch" >&2
   exit 1
 fi
+
+echo "compiling patched Python"
+if ! command -v python >/dev/null 2>&1; then
+  echo "python is required to compile the patched arcsv sources" >&2
+  exit 1
+fi
+compiled=0
+while IFS= read -r rel; do
+  [[ -z "${rel}" ]] && continue
+  compiled=1
+  target="${work}/${rel}"
+  if [[ ! -f "${target}" ]]; then
+    echo "patched file is missing: ${target}" >&2
+    exit 1
+  fi
+  if ! python -m py_compile "${target}"; then
+    echo "patched file failed to compile: ${target}" >&2
+    echo "trace.patch applied, but the result is not valid Python" >&2
+    exit 1
+  fi
+done < <(grep -E '^\+\+\+ b/.*\.py$' "${PATCH}" | sed 's|^+++ b/||')
+if [[ "${compiled}" -eq 0 ]]; then
+  echo "trace.patch lists no Python files to compile" >&2
+  exit 1
+fi
+find "${work}" -type d -name __pycache__ -prune -exec rm -rf {} +
+
 grep -q "_InsTrace" "${work}/arcsv/sv_inference.py"
 grep -q "_trace_softclips" "${work}/arcsv/breakpoint_merge.py"
 
