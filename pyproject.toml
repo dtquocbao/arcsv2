@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arcsv2"
-version = "1.9.0"
+version = "1.10.0"
 description = "Clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., Cell 2024) and its ML filter."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -33,6 +33,7 @@ arcsv2 = "arcsv2.cli:app"
 where = ["python"]
 
 [tool.setuptools.package-data]
+"arcsv2" = ["data/regions_grch38_drbo.txt"]
 "arcsv2.dashboard" = [
     "demo/*/*.tab",
     "demo/*/*.tsv",

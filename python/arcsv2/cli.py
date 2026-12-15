@@ -165,9 +165,19 @@ def run_cmd(
         help="GRCh38 (download/cache) or path to reference FASTA",
     ),
     out: Path = typer.Option(..., "--out", "-o", help="Output directory (sample subfolder created)"),
-    chroms: str = typer.Option("", "--chroms", help="Comma/space list; default = primary autosomes + chrX"),
-    threads: str = typer.Option("auto", "--threads", help="Thread count or auto"),
-    jobs: int = typer.Option(0, "--jobs", help="Chromosome jobs. 0 lets resolve_jobs choose."),
+    chroms: str = typer.Option(
+        "",
+        "--chroms",
+        help="Comma/space list. With --regions default, keeps those chromosomes and adds any that the file does not list as one whole chromosome. With --regions whole, picks the chromosomes (default chr1–22 and chrX).",
+    ),
+    regions: str = typer.Option(
+        "default",
+        "--regions",
+        help="default (Dr. Bo's lab list, chr1–22), whole (one region per chromosome, the 1.9.0 behaviour), or a region file",
+    ),
+    threads: str = typer.Option("auto", "--threads", help="Core budget. auto is the machine's CPU count."),
+    jobs: int = typer.Option(0, "--jobs", help="Parallel tasks. 0 chooses min(threads, regions, memory)."),
+    threads_per_job: int = typer.Option(1, "--threads-per-job", help="Cores given to each task."),
     fetch_sort: str = typer.Option(
         "auto",
         "--fetch-sort",
@@ -187,11 +197,13 @@ def run_cmd(
     engine: str = typer.Option("rust", "--engine", help="rust or python"),
     debug: bool = typer.Option(False, "--debug", help="Show Python traceback on failure"),
 ) -> None:
-    """Whole-sample SV calling: extract chromosomes, call, merge-filter, summarize."""
+    """Whole-sample SV calling: extract chromosomes, call each region, merge-filter."""
     if engine not in ("python", "rust"):
         raise typer.BadParameter("--engine must be python or rust")
     if jobs < 0:
         raise typer.BadParameter("--jobs must be 0 (auto) or a positive count")
+    if threads_per_job < 1:
+        raise typer.BadParameter("--threads-per-job must be at least 1")
     from arcsv2.input_checks import InputCheckError
     from arcsv2.run import print_run_summary, run_sample
 
@@ -201,8 +213,10 @@ def run_cmd(
             reference=reference,
             out_dir=out,
             chroms=chroms or None,
+            regions=regions,
             threads=threads,
             jobs=jobs or None,
+            threads_per_job=threads_per_job,
             fetch_sort=fetch_sort,
             keep_work=keep_work,
             gaps=gaps,
@@ -229,9 +243,19 @@ def batch_cmd(
     manifest: Path = typer.Option(..., "--manifest", help="TSV: sample, input [, reference]"),
     out: Path = typer.Option(..., "--out", "-o", help="Batch output directory"),
     reference: str = typer.Option("GRCh38", "--reference", "-R", help="Default reference when manifest omits it"),
-    chroms: str = typer.Option("", "--chroms", help="Chromosome list (default primary + chrX)"),
-    threads: str = typer.Option("auto", "--threads"),
-    jobs: int = typer.Option(0, "--jobs", help="Chromosome jobs. 0 lets resolve_jobs choose."),
+    chroms: str = typer.Option(
+        "",
+        "--chroms",
+        help="Comma/space list. With --regions default, a chromosome the file does not list is added whole.",
+    ),
+    regions: str = typer.Option(
+        "default",
+        "--regions",
+        help="default (Dr. Bo's lab list), whole (1.9.0, one region per chromosome), or a region file",
+    ),
+    threads: str = typer.Option("auto", "--threads", help="Core budget. auto is the machine's CPU count."),
+    jobs: int = typer.Option(0, "--jobs", help="Parallel tasks. 0 chooses min(threads, regions, memory)."),
+    threads_per_job: int = typer.Option(1, "--threads-per-job"),
     fetch_sort: str = typer.Option("auto", "--fetch-sort"),
     keep_work: bool = typer.Option(False, "--keep-work"),
     gaps: Path | None = typer.Option(None, "--gaps", "-G"),
@@ -254,8 +278,10 @@ def batch_cmd(
             out,
             reference_default=reference,
             chroms=chroms or None,
+            regions=regions,
             threads=threads,
             jobs=jobs or None,
+            threads_per_job=threads_per_job,
             fetch_sort=fetch_sort,
             keep_work=keep_work,
             gaps=gaps,

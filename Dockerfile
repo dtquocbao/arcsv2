@@ -22,6 +22,7 @@ RUN micromamba run -n base pip install --no-cache-dir "/opt/arcsv2[dev]" \
         maturin build --release -m /opt/arcsv2/native/arcsv2-native/Cargo.toml \
         -o /tmp/wheels \
     && micromamba run -n base pip install --no-cache-dir /tmp/wheels/arcsv2_native-*.whl \
+    && micromamba run -n base python -c 'import arcsv2; from pathlib import Path; p = Path(arcsv2.__file__).resolve().parent / "data" / "regions_grch38_drbo.txt"; assert p.is_file(), p' \
     && rm -rf /tmp/wheels \
     && mkdir -p /data \
     && chown -R "$MAMBA_USER:$MAMBA_USER" /opt/conda /opt/arcsv2 /data
@@ -34,7 +35,7 @@ WORKDIR /work
 # entrypoint with pytest, snakemake, or bash, so the env bin directory has to
 # be on PATH itself.
 ENV PATH="/opt/conda/bin:$PATH"
-ARG ARCSV2_VERSION=1.9.0
+ARG ARCSV2_VERSION=1.10.0
 ENV ARCSV2_VERSION=${ARCSV2_VERSION}
 LABEL org.opencontainers.image.version="${ARCSV2_VERSION}"
 ENTRYPOINT ["arcsv2"]

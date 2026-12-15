@@ -290,7 +290,7 @@ def check_memory_available(required_mb: int) -> None:
         return
     if avail_mb < required_mb:
         raise InputCheckError(
-            f"Not enough RAM for the largest chromosome job (need about {required_mb} MiB, "
+            f"Not enough RAM for the largest task (need about {required_mb} MiB, "
             f"{avail_mb} MiB available).",
             "Use fewer parallel jobs, a machine with more memory, or --chroms chr20 for a pilot.",
         )
@@ -329,6 +329,7 @@ def validate_run_inputs(
     *,
     median_read_length: int | None = None,
     idxstats_rows: list[tuple[str, int, int]] | None = None,
+    job_mem_mb: int | None = None,
 ) -> None:
     """Pre-flight checks after reference resolve, before per-chrom extraction."""
     check_reads_readable(reads)
@@ -358,16 +359,19 @@ def validate_run_inputs(
     needed_disk = estimate_run_disk_bytes(reads, n_chroms=len(chroms), need_ref_download=need_ref)
     check_disk_space(out_dir, needed_disk)
 
-    chrom_mbs = []
-    for c in chroms:
-        try:
-            chrom_mbs.append(fasta_length(str(fasta), c) / 1_000_000)
-        except (OSError, ValueError):
-            chrom_mbs.append(100.0)
-    if chrom_mbs:
-        largest = max(chrom_mbs)
-        required_mb = max(4000, int(largest * 30.68 * 1.2))
-        check_memory_available(required_mb)
+    if job_mem_mb is not None:
+        check_memory_available(job_mem_mb)
+    else:
+        chrom_mbs = []
+        for c in chroms:
+            try:
+                chrom_mbs.append(fasta_length(str(fasta), c) / 1_000_000)
+            except (OSError, ValueError):
+                chrom_mbs.append(100.0)
+        if chrom_mbs:
+            largest = max(chrom_mbs)
+            required_mb = max(4000, int(largest * 30.68 * 1.2))
+            check_memory_available(required_mb)
 
 
 def validate_run_inputs_early(reads: Path, reference: str, out_dir: Path, chroms: tuple[str, ...]) -> None:
