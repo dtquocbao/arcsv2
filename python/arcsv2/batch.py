@@ -145,8 +145,10 @@ def run_batch(
     *,
     reference_default: str = "GRCh38",
     chroms: str | None = None,
+    regions: str = "default",
     threads: str | int = "auto",
     jobs: int | None = None,
+    threads_per_job: int = 1,
     fetch_sort: str = "auto",
     keep_work: bool = False,
     gaps: Path | None = None,
@@ -171,7 +173,9 @@ def run_batch(
     results: dict[str, Any] = {"done": [], "failed": [], "out_dir": str(out_dir)}
     params_base = {
         "chroms": chroms or "",
+        "regions": regions,
         "threads": str(threads),
+        "threads_per_job": threads_per_job,
         "seed": seed,
         "engine": engine,
     }
@@ -194,8 +198,10 @@ def run_batch(
                     reference=ref,
                     out_dir=sample_root,
                     chroms=chroms,
+                    regions=regions,
                     threads=threads,
                     jobs=jobs,
+                    threads_per_job=threads_per_job,
                     fetch_sort=fetch_sort,
                     keep_work=keep_work,
                     gaps=gaps,

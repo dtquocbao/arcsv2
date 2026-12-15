@@ -45,7 +45,7 @@ ENV PATH="/opt/conda/bin:$PATH" \
     ARCSV2_EDITION=caller \
     ARCSV2_REF_BEDS=/opt/arcsv2/ref_beds/GRCh38 \
     OPENSSL_NO_VENDOR=1
-ARG ARCSV2_VERSION=1.9.0
+ARG ARCSV2_VERSION=1.10.0
 ENV ARCSV2_VERSION=${ARCSV2_VERSION}
 LABEL org.opencontainers.image.title="arcsv2-caller" \
       org.opencontainers.image.version="${ARCSV2_VERSION}"
@@ -54,7 +54,7 @@ RUN so="$(python -c 'import arcsv2_native, pathlib; p=pathlib.Path(arcsv2_native
     && ldd "$so" | tee /tmp/ldd.txt \
     && ! grep -q 'not found' /tmp/ldd.txt \
     && arcsv2 --version \
-    && python -c 'import arcsv2_native, pysam' \
+    && python -c 'import arcsv2, arcsv2_native, pysam; from pathlib import Path; p = Path(arcsv2.__file__).resolve().parent / "data" / "regions_grch38_drbo.txt"; assert p.is_file(), p' \
     && if python -c 'import sklearn' >/dev/null 2>&1; then \
          echo 'sklearn must not be installed'; exit 1; \
        fi \

@@ -14,6 +14,9 @@ haps/
 pilot/
 pilot-large/
 data/
+# The package data directory is named data/ too. Keep the bundled region list.
+!python/arcsv2/data/
+!python/arcsv2/data/regions_grch38_drbo.txt
 scratch/
 .snakemake/
 *.parquet

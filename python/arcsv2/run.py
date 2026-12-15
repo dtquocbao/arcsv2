@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -25,6 +26,16 @@ from arcsv2.fetch import (
 from arcsv2.input_checks import InputCheckError, validate_run_inputs, validate_run_inputs_early
 from arcsv2.merge_filter import filter_and_merge, write_merged_table
 from arcsv2.pipeline import call_sam, fasta_length
+from arcsv2.regions import (
+    RegionSpec,
+    count_calls_near_splits,
+    load_bundled_regions,
+    load_region_file,
+    mem_mb_for_bp,
+    select_regions,
+    split_points,
+    whole_chromosome_regions,
+)
 from arcsv2.vcf import contigs_from_fai, sample_from_bam, write_vcf_gz
 
 PRIMARY_CHROMS: tuple[str, ...] = tuple(f"chr{i}" for i in range(1, 23)) + ("chrX",)
@@ -80,33 +91,50 @@ def parse_chroms(chroms: str | None) -> tuple[str, ...]:
 
 
 def resolve_threads(threads: str | int) -> int:
+    """Core budget. ``auto`` is ``os.cpu_count()`` with no cap."""
     if isinstance(threads, str) and threads.lower() == "auto":
-        n = os.cpu_count() or 4
-        return max(1, min(n, 16))
+        return max(1, os.cpu_count() or 1)
     return max(1, int(threads))
 
 
-def resolve_jobs(threads: int, chrom_lengths_mb: list[float]) -> tuple[int, int]:
-    """Return (parallel chrom jobs, threads per job)."""
-    if not chrom_lengths_mb:
-        return 1, threads
-    largest = max(chrom_lengths_mb)
-    mem_mb_per_job = max(4000, int(largest * 30.68 * 1.2))
+def read_mem_available_mb() -> int | None:
+    """``MemAvailable`` from ``/proc/meminfo``, or ``None`` when it cannot be read."""
     try:
         with open("/proc/meminfo", encoding="utf-8") as handle:
             for line in handle:
                 if line.startswith("MemAvailable:"):
-                    avail_kb = int(line.split()[1])
-                    avail_mb = avail_kb // 1024
-                    jobs = max(1, min(threads // 2 or 1, avail_mb // mem_mb_per_job))
-                    jobs = min(jobs, 4)
-                    if jobs <= 1:
-                        return 1, threads
-                    per = max(1, threads // jobs)
-                    return jobs, per
+                    return int(line.split()[1]) // 1024
     except OSError:
-        pass
-    return 1, threads
+        return None
+    return None
+
+
+def resolve_jobs(
+    cores: int,
+    region_lengths_bp: list[int],
+    *,
+    threads_per_job: int = 1,
+    mem_available_mb: int | None = None,
+) -> tuple[int, int, int]:
+    """Return ``(jobs, threads_per_job, mem_mb_per_task)``.
+
+    Auto jobs are ``min(cores, regions, floor(free_mem / mem_per_task))``.
+    ``mem_per_task`` uses the longest region, not the longest chromosome.
+    When free memory cannot be read, memory does not limit the count.
+    """
+    per = max(1, int(threads_per_job))
+    if not region_lengths_bp:
+        return 1, per, mem_mb_for_bp(0)
+    mem_mb = mem_mb_for_bp(max(region_lengths_bp))
+    n_regions = len(region_lengths_bp)
+    if mem_available_mb is None:
+        mem_available_mb = read_mem_available_mb()
+    if mem_available_mb is None or mem_mb <= 0:
+        by_mem = n_regions
+    else:
+        by_mem = max(1, mem_available_mb // mem_mb)
+    jobs = max(1, min(max(1, cores), n_regions, by_mem))
+    return jobs, per, mem_mb
 
 
 def _digest_file(path: Path, algo: str) -> str:
@@ -510,12 +538,12 @@ def extract_chrom_bam(
     *,
     fetch_sort: str = "auto",
     header: str = "",
-) -> None:
+) -> Path:
     """Write one chromosome BAM the same way ``fetch_region`` does, then index it."""
     dest_bam.parent.mkdir(parents=True, exist_ok=True)
     bai = dest_bam.with_suffix(dest_bam.suffix + ".bai")
     if dest_bam.is_file() and dest_bam.stat().st_size > 0 and bai.is_file():
-        return
+        return dest_bam
     samtools = shutil.which("samtools")
     if not samtools:
         raise RuntimeError("samtools is required on PATH for arcsv2 run.")
@@ -555,6 +583,7 @@ def extract_chrom_bam(
             raise RuntimeError(f"Failed to extract {chrom} from {reads.name}: {err_text.strip()}")
     tmp.replace(dest_bam)
     _run_samtools(["index", str(dest_bam), str(bai)])
+    return dest_bam
 
 
 def merge_chrom_tables(
@@ -618,14 +647,17 @@ def _summarize_calls(tables: list[Path]) -> dict[str, object]:
     return {"total": total, "by_type": by_type, "size_bins": size_bins}
 
 
-def _call_one_chrom(
+def _call_one_region(
     chrom: str,
     bam: Path,
     reference: Path,
     gaps_path: Path,
     out_tab: Path,
     cfg: CallConfig,
+    start: int | None = None,
+    end: int | None = None,
 ) -> None:
+    """Same arguments ``arcsv2 call --region`` passes to ``call_sam``."""
     gap_list = read_bed(gaps_path, chrom) if gaps_path.is_file() else []
     chrom_len = fasta_length(str(reference), chrom)
     call_sam(
@@ -635,6 +667,8 @@ def _call_one_chrom(
         chrom=chrom,
         chrom_len=chrom_len,
         gaps=gap_list,
+        start=start,
+        end=end,
         reference=str(reference),
     )
 
@@ -709,32 +743,122 @@ def _file_sha256(path: Path | None) -> str | None:
     return _digest_file(Path(path), "sha256")
 
 
-def _chrom_job(spec: dict) -> dict:
-    """Extract one chromosome, call it, and delete the BAM unless ``keep_work``."""
-    chrom = spec["chrom"]
-    bam = Path(spec["bam"])
-    out_tab = Path(spec["out_tab"])
-    started = time.perf_counter()
-    extract_chrom_bam(
+def peak_rss_mb() -> float | None:
+    """Peak resident set of this process, in megabytes."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _Counters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = _Counters()
+            counters.cb = ctypes.sizeof(counters)
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+            kernel.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(_Counters),
+                wintypes.DWORD,
+            ]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+            if psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+                return counters.PeakWorkingSetSize / (1024 * 1024)
+        except (AttributeError, OSError):
+            return None
+        return None
+    try:
+        import resource
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    except (ImportError, AttributeError, OSError, ValueError):
+        return None
+    if sys.platform == "darwin":
+        return rss / (1024 * 1024)
+    return rss / 1024
+
+
+def _record_region_resources(out_tab: Path, wall_sec: float, peak_mb: float | None) -> None:
+    path = out_tab.with_name("stage_times.json")
+    payload: dict = {}
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            payload = {}
+    payload["wall_sec"] = round(wall_sec, 3)
+    if peak_mb is not None:
+        payload["peak_rss_mb"] = round(peak_mb, 1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _extract_job(spec: dict) -> dict:
+    """Extract one chromosome BAM. Regions of that chromosome are called later."""
+    bam = extract_chrom_bam(
         Path(spec["reads"]),
         Path(spec["reference"]),
-        chrom,
-        bam,
+        spec["chrom"],
+        Path(spec["bam"]),
         fetch_sort=spec["fetch_sort"],
         header=spec["header"],
     )
-    _call_one_chrom(
-        chrom,
-        bam,
+    return {"chrom": spec["chrom"], "bam": str(bam)}
+
+
+def _region_job(spec: dict) -> dict:
+    """Call one region from an extracted BAM. The parent deletes the BAM."""
+    out_tab = Path(spec["out_tab"])
+    started = time.perf_counter()
+    _call_one_region(
+        spec["chrom"],
+        Path(spec["bam"]),
         Path(spec["reference"]),
         Path(spec["gaps"]),
         out_tab,
         CallConfig.model_validate(spec["cfg"]),
+        start=spec["start"],
+        end=spec["end"],
     )
-    if not spec["keep_work"]:
-        bam.unlink(missing_ok=True)
-        bam.with_suffix(bam.suffix + ".bai").unlink(missing_ok=True)
-    return {"chrom": chrom, "wall_sec": time.perf_counter() - started, "tab": str(out_tab)}
+    wall = time.perf_counter() - started
+    peak = peak_rss_mb()
+    _record_region_resources(out_tab, wall, peak)
+    return {
+        "chrom": spec["chrom"],
+        "start": spec["start"],
+        "end": spec["end"],
+        "span": spec["span"],
+        "wall_sec": wall,
+        "peak_rss_mb": peak,
+        "tab": str(out_tab),
+    }
+
+
+def _delete_chrom_bam(bam: Path) -> None:
+    bam.unlink(missing_ok=True)
+    bam.with_suffix(bam.suffix + ".bai").unlink(missing_ok=True)
+
+
+def _map_jobs(jobs: int, fn: Callable, items: list[dict]) -> list[dict]:
+    if jobs <= 1 or len(items) <= 1:
+        return [fn(item) for item in items]
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(fn, items))
 
 
 def _write_sample_vcf(merged: Path, fasta: Path, sample: str, dest: Path) -> None:
@@ -747,11 +871,78 @@ def _write_sample_vcf(merged: Path, fasta: Path, sample: str, dest: Path) -> Non
     write_vcf_gz(rows, dest, sample, contigs_from_fai(fasta), model=None)
 
 
-def _apply_job_count(threads: int, jobs: int | None, chrom_lengths_mb: list[float]) -> tuple[int, int]:
+def _apply_job_count(
+    threads: int,
+    jobs: int | None,
+    region_lengths_bp: list[int],
+    *,
+    threads_per_job: int = 1,
+    mem_available_mb: int | None = None,
+) -> tuple[int, int, int]:
+    per = max(1, int(threads_per_job))
     if jobs is None:
-        return resolve_jobs(threads, chrom_lengths_mb)
+        return resolve_jobs(
+            threads,
+            region_lengths_bp,
+            threads_per_job=per,
+            mem_available_mb=mem_available_mb,
+        )
     chosen = max(1, int(jobs))
-    return chosen, max(1, threads // chosen)
+    mem_mb = mem_mb_for_bp(max(region_lengths_bp) if region_lengths_bp else 0)
+    return chosen, per, mem_mb
+
+
+def resolve_run_regions(regions: str, chroms: str | None) -> list[RegionSpec]:
+    """``default`` is the lab list. ``whole`` is one region per chromosome.
+
+    With ``whole`` and no ``--chroms``, the chromosomes are ``PRIMARY_CHROMS``
+    (chr1–22 and chrX), which is the 1.9.0 set. With the lab list and no
+    ``--chroms``, chromosomes are those in the file (no chrX, no chrY).
+    """
+    mode = (regions or "default").strip()
+    requested = parse_chroms(chroms) if chroms and str(chroms).strip() else None
+    if mode == "whole":
+        names = requested if requested is not None else PRIMARY_CHROMS
+        return whole_chromosome_regions(names)
+    loaded = load_bundled_regions() if mode == "default" else load_region_file(Path(mode).expanduser())
+    if requested is None:
+        return loaded
+    return select_regions(loaded, requested)
+
+
+def _region_tab(sample_root: Path, region: RegionSpec) -> Path:
+    if region.span:
+        return sample_root / region.chrom / region.span / "arcsv_out.tab"
+    return sample_root / region.chrom / "arcsv_out.tab"
+
+
+def _chrom_bp(fasta: Path, chrom: str) -> int:
+    try:
+        length = fasta_length(str(fasta), chrom)
+    except (OSError, ValueError):
+        length = None
+    if not length:
+        return 100_000_000
+    return int(length)
+
+
+def _merged_spans(path: Path) -> list[tuple[str, int, int]]:
+    if not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if len(lines) < 2:
+        return []
+    header = lines[0].split("\t")
+    rows: list[tuple[str, int, int]] = []
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        row = dict(zip(header, line.split("\t")))
+        try:
+            rows.append((row["chrom"], int(float(row["minbp"])), int(float(row["maxbp"]))))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return rows
 
 
 def run_sample(
@@ -760,8 +951,10 @@ def run_sample(
     reference: str,
     out_dir: Path,
     chroms: str | None = None,
+    regions: str = "default",
     threads: str | int = "auto",
     jobs: int | None = None,
+    threads_per_job: int = 1,
     fetch_sort: str = "auto",
     keep_work: bool = False,
     gaps: Path | None = None,
@@ -774,11 +967,12 @@ def run_sample(
     min_size: int = 50,
     nest_sample_dir: bool = True,
 ) -> dict[str, object]:
-    """Run caller on all requested chromosomes; return summary metadata."""
+    """Extract each chromosome once, call each region, then merge-filter."""
     t0 = time.perf_counter()
     reads = reads.expanduser().resolve()
     out_dir = out_dir.expanduser().resolve()
-    requested = parse_chroms(chroms)
+    region_list = resolve_run_regions(regions, chroms)
+    requested = tuple(dict.fromkeys(region.chrom for region in region_list))
     validate_run_inputs_early(reads, reference, out_dir, requested)
 
     fasta, gaps_path = resolve_reference(reference)
@@ -790,7 +984,14 @@ def run_sample(
 
     fai = ensure_fai(fasta)
     chrom_list = detect_chrom_style(reads, fai, requested)
+    name_map = dict(zip(requested, chrom_list))
+    region_list = [
+        RegionSpec(name_map[region.chrom], region.start, region.end, region.span) for region in region_list
+    ]
     med_rlen, med_isize = estimate_read_stats(reads, fasta)
+    chrom_bp = {chrom: _chrom_bp(fasta, chrom) for chrom in chrom_list}
+    region_bp = [region.length_bp(chrom_bp[region.chrom]) for region in region_list]
+    mem_mb = mem_mb_for_bp(max(region_bp) if region_bp else 0)
     validate_run_inputs(
         reads,
         reference,
@@ -798,6 +999,7 @@ def run_sample(
         chrom_list,
         fasta,
         median_read_length=med_rlen,
+        job_mem_mb=mem_mb,
     )
 
     if fetch_sort not in ("auto", "always", "never"):
@@ -818,28 +1020,32 @@ def run_sample(
         print(f"Warning: {bed_warning}", file=sys.stderr)
 
     thread_n = resolve_threads(threads)
-    chrom_mbs = []
-    for c in chrom_list:
-        try:
-            chrom_mbs.append(fasta_length(str(fasta), c) / 1_000_000)
-        except (OSError, ValueError):
-            chrom_mbs.append(100.0)
-    job_n, threads_per_job = _apply_job_count(thread_n, jobs, chrom_mbs)
+    job_n, threads_per_job, mem_mb = _apply_job_count(
+        thread_n,
+        jobs,
+        region_bp,
+        threads_per_job=threads_per_job,
+    )
     cfg = CallConfig(seed=seed, threads=threads_per_job, engine=engine)
+    mem_gb = mem_mb / 1024
+    print(
+        f"regions={len(region_list)} jobs={job_n} threads_per_job={threads_per_job} "
+        f"mem_per_task≈{mem_gb:.1f} GB"
+    )
 
     work = out_dir / "_work"
+    work.mkdir(parents=True, exist_ok=True)
     sample_root = (out_dir / sample) if nest_sample_dir else out_dir
     sample_root.mkdir(parents=True, exist_ok=True)
 
-    pending: list[tuple[str, Path, Path]] = []
-    done_tabs: list[Path] = []
-    for chrom in chrom_list:
-        out_tab = sample_root / chrom / "arcsv_out.tab"
-        if out_tab.is_file() and out_tab.stat().st_size > 0:
-            done_tabs.append(out_tab)
-            continue
-        bam = work / f"{chrom}.bam"
-        pending.append((chrom, bam, out_tab))
+    tab_for = {region: _region_tab(sample_root, region) for region in region_list}
+    pending_regions = [
+        region
+        for region in region_list
+        if not (tab_for[region].is_file() and tab_for[region].stat().st_size > 0)
+    ]
+    pending_chroms = list(dict.fromkeys(region.chrom for region in pending_regions))
+    pending_chroms.sort(key=lambda chrom: chrom_bp[chrom], reverse=True)
 
     def _progress(**fields: object) -> None:
         try:
@@ -856,55 +1062,83 @@ def run_sample(
             pass
 
     _progress(
-        stage="extract" if pending else "call",
-        percent=5.0 if pending else 50.0,
+        stage="extract" if pending_regions else "call",
+        percent=5.0 if pending_regions else 50.0,
         started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         chroms=list(chrom_list),
         n_chroms=len(chrom_list),
+        n_regions=len(region_list),
+        jobs=job_n,
+        threads_per_job=threads_per_job,
+        mem_per_task_mb=mem_mb,
     )
 
-    lengths = dict(zip(chrom_list, chrom_mbs))
-    pending.sort(key=lambda item: lengths.get(item[0], 0.0), reverse=True)
-    specs = [
+    bam_for = {chrom: work / f"{chrom}.bam" for chrom in pending_chroms}
+    extract_specs = [
         {
             "chrom": chrom,
-            "bam": str(bam),
-            "out_tab": str(out_tab),
+            "bam": str(bam_for[chrom]),
             "reads": str(reads),
             "reference": str(fasta),
-            "gaps": str(gaps_path),
             "fetch_sort": fetch_sort,
             "header": header,
-            "keep_work": keep_work,
+        }
+        for chrom in pending_chroms
+    ]
+    for extracted in _map_jobs(job_n, _extract_job, extract_specs):
+        bam_for[extracted["chrom"]] = Path(extracted["bam"])
+
+    call_regions = sorted(pending_regions, key=lambda region: region.length_bp(chrom_bp[region.chrom]), reverse=True)
+    call_specs = [
+        {
+            "chrom": region.chrom,
+            "start": region.start,
+            "end": region.end,
+            "span": region.span,
+            "bam": str(bam_for[region.chrom]),
+            "out_tab": str(tab_for[region]),
+            "reference": str(fasta),
+            "gaps": str(gaps_path),
             "cfg": cfg.model_dump(),
         }
-        for chrom, bam, out_tab in pending
+        for region in call_regions
     ]
-    chrom_times: dict[str, float] = {}
-    total_pending = len(specs)
-    if job_n <= 1 or total_pending <= 1:
-        for i, spec in enumerate(specs):
-            result = _chrom_job(spec)
-            done_tabs.append(Path(result["tab"]))
-            chrom_times[result["chrom"]] = result["wall_sec"]
-            _progress(
-                stage="call",
-                percent=10.0 + 70.0 * ((i + 1) / max(1, total_pending or 1)),
-                done_chroms=len(done_tabs),
-                n_chroms=len(chrom_list),
-            )
+    region_times: dict[tuple, dict] = {}
+    finished = 0
+
+    def _take_region(result: dict) -> None:
+        nonlocal finished
+        finished += 1
+        region_times[(result["chrom"], result["start"], result["end"], result["span"])] = result
+        chrom = result["chrom"]
+        still = [
+            item
+            for item in call_specs
+            if item["chrom"] == chrom and (item["chrom"], item["start"], item["end"], item["span"]) not in region_times
+        ]
+        if not still and not keep_work:
+            _delete_chrom_bam(bam_for[chrom])
+        _progress(
+            stage="call",
+            percent=10.0 + 70.0 * (finished / max(1, len(call_specs) or 1)),
+            done_regions=finished,
+            n_regions=len(region_list),
+        )
+
+    if job_n <= 1 or len(call_specs) <= 1:
+        for spec in call_specs:
+            _take_region(_region_job(spec))
     else:
-        from concurrent.futures import ProcessPoolExecutor
+        from concurrent.futures import ProcessPoolExecutor, as_completed
 
         with ProcessPoolExecutor(max_workers=job_n) as pool:
-            for result in pool.map(_chrom_job, specs):
-                done_tabs.append(Path(result["tab"]))
-                chrom_times[result["chrom"]] = result["wall_sec"]
+            futures = [pool.submit(_region_job, spec) for spec in call_specs]
+            for future in as_completed(futures):
+                _take_region(future.result())
 
     _progress(stage="merge", percent=90.0)
 
-    by_chrom = {path.parent.name: path for path in done_tabs}
-    ordered_tabs = [by_chrom[chrom] for chrom in chrom_list if chrom in by_chrom]
+    ordered_tabs = [tab_for[region] for region in region_list]
     merged = sample_root / "merged.tab"
     n_merged = merge_chrom_tables(
         ordered_tabs,
@@ -926,7 +1160,28 @@ def run_sample(
         print(f"Warning: sample VCF was not written ({exc}). merged.tab is complete.", file=sys.stderr)
         sample_vcf = None
     stats = _summarize_calls(ordered_tabs)
+    points = split_points(region_list)
+    near_split = count_calls_near_splits(_merged_spans(merged), points)
     elapsed = time.perf_counter() - t0
+    chrom_times: dict[str, float] = {}
+    region_stats: list[dict[str, object]] = []
+    for region in region_list:
+        found = region_times.get((region.chrom, region.start, region.end, region.span))
+        wall = float(found["wall_sec"]) if found else None
+        peak = found["peak_rss_mb"] if found else None
+        if wall is not None:
+            chrom_times[region.chrom] = chrom_times.get(region.chrom, 0.0) + wall
+        region_stats.append(
+            {
+                "chrom": region.chrom,
+                "start": region.start,
+                "end": region.end,
+                "span": region.span,
+                "wall_sec": None if wall is None else round(wall, 3),
+                "peak_rss_mb": None if peak is None else round(float(peak), 1),
+                "skipped": found is None,
+            }
+        )
     _progress(stage="done", percent=100.0)
     coverage_x = None
     if chrom_list:
@@ -955,11 +1210,17 @@ def run_sample(
         "bed_sha256": {name: _file_sha256(Path(path) if path else None) for name, path in beds.items()},
         "paper_filter": bool(repeats_path or segdups_path or blacklist_path),
         "fetch_sort": fetch_sort,
-        "chroms": chrom_list,
+        "regions_arg": regions,
+        "chroms": list(chrom_list),
+        "n_regions": len(region_list),
         "chrom_wall_sec": chrom_times,
+        "region_stats": region_stats,
+        "split_points": [{"chrom": chrom, "pos": pos} for chrom, pos in points],
+        "merged_within_10kb_of_split": near_split,
         "threads": thread_n,
         "jobs": job_n,
         "threads_per_job": threads_per_job,
+        "mem_per_task_mb": mem_mb,
         "median_read_length": med_rlen,
         "median_insert_size": med_isize,
         "merged_calls": n_merged,
@@ -992,7 +1253,14 @@ def print_run_summary(meta: dict[str, object]) -> None:
     print("=== arcsv2 run summary ===")
     print(f"sample: {meta.get('sample')}")
     print(f"runtime: {float(meta.get('runtime_sec', 0)):.1f}s")
-    print(f"threads: {meta.get('threads')} ({meta.get('jobs')} chrom job(s), {meta.get('threads_per_job')} per job)")
+    mem_gb = float(meta.get("mem_per_task_mb") or 0) / 1024
+    print(
+        f"threads: {meta.get('threads')} ({meta.get('jobs')} task(s), "
+        f"{meta.get('threads_per_job')} per task, mem_per_task≈{mem_gb:.1f} GB, "
+        f"regions={meta.get('n_regions')})"
+    )
+    if meta.get("merged_within_10kb_of_split") is not None:
+        print(f"merged calls within 10 kb of a split: {meta.get('merged_within_10kb_of_split')}")
     print(f"image: {meta.get('image_version')} ({meta.get('edition', 'full')})")
     if meta.get("median_read_length"):
         print(f"median read length: {meta.get('median_read_length')} bp")

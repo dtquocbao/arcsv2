@@ -32,6 +32,8 @@ apptainer exec --bind "$PWD:/work" arcsv2-caller_1.9.0.sif \
   arcsv2 run -i sample.cram -R ref.fa -o out --threads 8
 ```
 
+From 1.10.0, `arcsv2 run` with no `--regions` uses Dr. Bo's lab partition (chr1–22) and one core per task. chrX and chrY are off; `--chroms` adds a missing chromosome as one whole region. `--regions whole` restores one region per chromosome, including chrX. The published 1.9.0 image does not have `--regions`.
+
 `apptainer.caller.def` records the same `docker-daemon://` bootstrap.
 
 ## PBS

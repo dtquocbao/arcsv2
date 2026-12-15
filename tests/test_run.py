@@ -121,12 +121,14 @@ def test_merge_uses_simple_repeats_bed(tmp_path: Path):
     assert "chr20\t1000\t" in merged.read_text(encoding="utf-8")
 
 
-def test_jobs_override_keeps_at_least_one_thread():
-    jobs, per = _apply_job_count(8, 8, [100.0])
+def test_jobs_override_keeps_one_core_per_task():
+    jobs, per, mem = _apply_job_count(8, 8, [100_000_000], threads_per_job=1)
     assert jobs == 8
     assert per == 1
-    jobs, per = _apply_job_count(8, None, [100.0])
-    assert per >= 1
+    assert mem >= 4000
+    jobs, per, _mem = _apply_job_count(8, None, [100_000_000], threads_per_job=1, mem_available_mb=10**9)
+    assert jobs == 1
+    assert per == 1
 
 
 def test_select_run_beds_gaps_only_off_grch38(tmp_path: Path):

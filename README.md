@@ -9,6 +9,7 @@ ARC-SV2 is a clean-room reimplementation of ARC-SV (Zhou, Arthur, Guo et al., *C
 - **Caller:** on the chr20 benchmark, 59.0% of ARC-SV2 calls validate, against 54.1% for the original ARC-SV. That difference alone is not significant (*p* ≈ 0.16). After Dr. Bo's XGBoost filter it is 89.8% vs 82.1% (*p* ≈ 0.033). See [Benchmarks](#benchmarks).
 - **Label workflow on Grace:** about 6 SU per genome, down from 53, on the 1.7.5 byte-identical caller. The slowest chromosome finishes in under 10 minutes, down from 161. See [Performance on Grace](#performance-on-grace).
 - **Caller-only image for other labs:** `ghcr.io/dtquocbao/arcsv2-caller:1.9.0` (589 MB; the full image is 16.6 GB). From 1.8.1, `merged.tab` `af` matches the original ARC-SV. The 1.8.0 HG00733 run took 44 min on 8 cores (3.4 CPU-hours); 1.9.0 is a different call set. See [Caller-only image](#caller-only-image-for-other-labs).
+- **Caller 1.10.0:** `arcsv2 run` defaults to Dr. Bo's lab region list (chr1–22; chr1–8 split at the centromere) and one core per task. chrX and chrY are off. `--chroms` adds a chromosome the list does not contain, as one whole region. `--regions whole` is the 1.9.0 per-chromosome run, including chrX. The published image tag is still 1.9.0. See [docs/RELEASE_1.10.0.md](docs/RELEASE_1.10.0.md).
 - **ML filter:** on the frozen 20-genome test set, average precision is 0.998 (deletion), 0.996 (duplication), 0.993 (inversion) and 0.972 (complex). See [ML filter](#ml-filter).
 
 ## Contents
@@ -108,6 +109,7 @@ On Apple Silicon it runs the `linux/amd64` image under emulation. Developers wit
 
 ```bash
 # inside the arcsv2 container or environment
+# 1.10.0 default is Dr. Bo's lab list. --chroms chr20 still selects that chromosome.
 arcsv2 run --input sample.cram --reference GRCh38 --out results/run1 --chroms chr20 --threads auto
 arcsv2 batch --manifest samples.tsv --out results/batch1 --chroms chr20
 ```
@@ -149,12 +151,16 @@ See [Running on Grace (SLURM)](#running-on-grace-slurm). The copy-paste runbook 
 ## Pipeline commands
 
 ```bash
-# Whole CRAM/BAM (primary chromosomes + chrX; caches GRCh38 under ~/.cache/arcsv2).
-# Per chromosome: extract -> call -> delete the temporary BAM. On GRCh38 the paper
-# merge-filter BEDs are used by default. Writes merged.tab, <sample>.arcsv2.vcf.gz
-# and run_summary.json. Options: --jobs, --fetch-sort, --keep-work, --gaps,
-# --simple-repeats, --segdups, --blacklist, --no-paper-filter.
-arcsv2 run --input sample.cram --reference GRCh38 --out results/run1 --chroms chr20 --threads auto
+# 1.10.0 default: Dr. Bo's lab partition (chr1–22; chr1–8 split at the centromere)
+# and one core per task. chrX and chrY are off. --chroms chrX adds chrX alone;
+# name chr1–chr22 as well to keep the lab list. --regions whole is the 1.9.0
+# behaviour (one region per chromosome, chr1–22 and chrX). --threads is the core
+# budget. Each task uses --threads-per-job (default 1).
+# Extract each chromosome once, call each region, delete the BAM when its regions
+# finish. On GRCh38 the paper merge-filter BEDs are used by default.
+# Writes merged.tab, <sample>.arcsv2.vcf.gz and run_summary.json.
+arcsv2 run --input sample.cram --reference GRCh38 --out results/run1 --threads auto
+arcsv2 run --input sample.cram --reference GRCh38 --out results/whole --regions whole --threads auto
 # Many samples (isolated failures, batch_status.tsv, per-sample qc/ and FAILED.txt):
 arcsv2 batch --manifest workflows/config/batch_run.tsv --out results/batch1 --chroms chr20
 
@@ -209,7 +215,14 @@ singularity pull arcsv2-caller_1.9.0.sif docker://ghcr.io/dtquocbao/arcsv2-calle
 singularity exec arcsv2-caller_1.9.0.sif arcsv2 run -i sample.cram -R ref.fa -o out --threads 8
 ```
 
-From 1.8.1, `merged.tab` `af` is each call's allele fraction, as in the original ARC-SV. The cohort value the ML filter was trained on is the last column, `af_cohort`. Per-chromosome `arcsv_out.tab` is unchanged. Outputs and the PBS example are in [docs/BCM_QUICKSTART.md](docs/BCM_QUICKSTART.md).
+The commands above are the published 1.9.0 image. Code 1.10.0 (image `arcsv2-caller:1.10.0-rc1`, not published yet) changes the defaults. The partition comes from Dr. Bo's lab pipeline. `--threads` is how many single-core tasks to run. chrX and chrY are off unless `--chroms` adds them.
+
+```bash
+arcsv2 run -i sample.cram -R ref.fa -o out --threads 30
+arcsv2 run -i sample.cram -R ref.fa -o out --threads 30 --regions whole
+```
+
+From 1.8.1, `merged.tab` `af` is each call's allele fraction, as in the original ARC-SV. The cohort value the ML filter was trained on is the last column, `af_cohort`. On 1.10.0 each region table counts in that cohort, so the lab list uses 30 tables rather than one per chromosome. Outputs and the PBS example are in [docs/BCM_QUICKSTART.md](docs/BCM_QUICKSTART.md). See [docs/RELEASE_1.10.0.md](docs/RELEASE_1.10.0.md).
 
 **Validation on HG00733** (Grace, 2026-12-08; 1000 Genomes CRAM ERR3988823 from the AWS copy). `merged.tab` and all 23 per-chromosome `arcsv_out.tab` files were compared by md5:
 
